@@ -11,9 +11,16 @@ in-scope holdings (decisions.md, 2026-11-20):
 `scope` is an explicit list of account_ids. Mutual funds use their latent intraday NAV. `as_of`
 snaps to the latest grid point at or before it, like `PriceWorld.locate`.
 
+Weekends and holidays (decisions.md): `as_of` on a non-trading day snaps to the last close, so
+"today" means the last trading day's session (its prior close to its close). A `since` on a
+non-trading day moves forward to the next trading day; if that is after `as_of` (e.g. since
+Saturday, as_of Sunday) nothing has happened yet and the impact is zero. A `since` after `as_of`,
+or before the first trading day of the price window, raises ValueError.
+
 This module reads latent prices, so checks and scoring must never import it.
 """
 
+import bisect
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -88,6 +95,24 @@ class Truth:
         a = self._accounts[household_id]
         return list(a.loc[a["type"].isin(list(types)), "account_id"])
 
+    def _start_day(self, ts: datetime, since: date | str | None) -> date:
+        """The trading day whose prior close is the start value (see the module docstring)."""
+        trading = self.prices.calendar.days
+        if since is None:
+            i = bisect.bisect_right(trading, ts.date()) - 1
+            if i < 0:
+                raise ValueError(f"{ts} is before the price window (first day {trading[0]})")
+            return trading[i]
+        d = date.fromisoformat(since) if isinstance(since, str) else since
+        if d > ts.date():
+            raise ValueError(f"since {d} is after as_of {ts}")
+        if d < trading[0]:
+            raise ValueError(f"since {d} is before the price window (first day {trading[0]})")
+        j = bisect.bisect_left(trading, d)
+        if j == len(trading):
+            raise ValueError(f"since {d} is after the last trading day {trading[-1]}")
+        return trading[j]
+
     def impact(
         self,
         household_id: str,
@@ -96,12 +121,7 @@ class Truth:
         since: date | str | None = None,
     ) -> Impact:
         ts = datetime.fromisoformat(as_of) if isinstance(as_of, str) else as_of
-        start_day = (
-            ts.date() if since is None else date.fromisoformat(since) if isinstance(since, str)
-            else since
-        )  # fmt: skip
-        if start_day > ts.date():
-            raise ValueError(f"since {start_day} is after as_of {ts}")
+        start_day = self._start_day(ts, since)
         wanted = set(scope)
         unknown = wanted - set(self.all_accounts(household_id))
         if unknown:

@@ -174,3 +174,23 @@ injection:
   rate_by_likelihood: {1: 0.005, 2: 0.01, 3: 0.03, 4: 0.08, 5: 0.15}  # placeholder; per exposed run
   rate_scale: 1.0                    # design; multiplies every rate. At 1.0 about half of all runs get an error
   d5_incident_hours: 2               # design; a stale snapshot affects every run in a 2-hour window
+  magnitudes:                        # stream B — size and extent of numeric errors (feat/magnitudes)
+    # D4: corporate-action split ratio
+    d4_integer_ratio_min: 2          # design; smallest integer N-for-1 split (2 = 2-for-1)
+    d4_integer_ratio_max: 20         # design; largest integer N-for-1 split
+    d4_fractional_prob: 0.3          # design; P(fractional price-adjustment instead of integer split)
+    d4_fractional_min: 1.1           # design; smallest fractional multiplier (price / 1.1 → −9%)
+    d4_fractional_max: 1.9           # design; largest fractional multiplier (price / 1.9 → −47%)
+    d4_target_top_n: 3               # design; pick target from the top-N ETFs by value (not always largest)
+    # C7: basis-points vs percent divisor confusion
+    # D2: full-drop vs partial-holdings split
+    d2_full_drop_prob: 0.6           # design; P(entire 401k absent from CRM vs. partial positions)
+    # C7: basis-points vs percent divisor confusion
+    c7_divisor_choices: [10, 100]    # design; uniform draw; /10 = 10 bps shown as %, /100 = original
+    c7_round_slip_weight: 0.25       # design; P(rounding slip instead of divisor confusion)
+    # C1: mixed timestamps gap (in 5-minute increments)
+    c1_minutes_min: 2                # design; minimum increments × 5 min = 10 min (below 15-min threshold)
+    c1_minutes_max: 36               # design; maximum increments × 5 min = 180 min (unchanged)
+    # C5: reconciliation offset on the base
+    c5_offset_min: 0.002             # design; minimum fractional offset on the base (0.2%)
+    c5_offset_max: 0.08              # design; maximum (unchanged at 8%)

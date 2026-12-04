@@ -30,10 +30,32 @@ class PipelineParams(BaseModel):
         return self
 
 
+class MagnitudesParams(BaseModel):
+    # D4: corporate-action split ratio
+    d4_integer_ratio_min: int = 2
+    d4_integer_ratio_max: int = 20
+    d4_fractional_prob: float = 0.3
+    d4_fractional_min: float = 1.1
+    d4_fractional_max: float = 1.9
+    d4_target_top_n: int = 3
+    # D2: full-account-drop vs. partial-holdings probability
+    d2_full_drop_prob: float = 0.6  # P(entire 401k disappears from CRM); rest → partial holdings
+    # C7: divisor confusion and rounding slip
+    c7_divisor_choices: list[int] = [10, 100]
+    c7_round_slip_weight: float = 0.25  # probability of rounding slip instead of divisor confusion
+    # C1: timestamp gap (in 5-minute increments)
+    c1_minutes_min: int = 2
+    c1_minutes_max: int = 36
+    # C5: reconciliation offset
+    c5_offset_min: float = 0.002
+    c5_offset_max: float = 0.08
+
+
 class InjectionParams(BaseModel):
     rate_by_likelihood: dict[int, float]
     rate_scale: float = 1.0
     d5_incident_hours: float = 2.0
+    magnitudes: MagnitudesParams = MagnitudesParams()
 
 
 def load_pipeline_config(

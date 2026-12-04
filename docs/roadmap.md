@@ -1,6 +1,6 @@
 # Roadmap: what is done, what is left, who does what
 
-Last updated 2026-11-20. Decisions behind the finished work are in `decisions.md`; unresolved
+Last updated 2026-12-04. Decisions behind the finished work are in `decisions.md`; unresolved
 questions are in `open_questions.md`.
 
 ## Status
@@ -15,10 +15,10 @@ questions are in `open_questions.md`.
 | Household split | `src/advisor_qa/world/split.py`, `split_households.csv` | **Done** (60/20/20 seeded, fixture in train, diagonal with the date split) |
 | Ground-truth portfolio impact | `src/advisor_qa/truth/` | **Done** (`Truth.impact`; fixture -$21,700 from the price layer) |
 | Questions, mock tools, correct agent, clean traces | `src/advisor_qa/pipeline/` | **Done** (12 question kinds; our 15-tool inventory; funds estimated from proxies; `clean_run.json` is the generated fixture run) |
-| Error injection and hidden labels | `src/advisor_qa/inject/` | **Done** (30 workbook modes + team-added T1; setups follow the client workbook; placeholder rates and severity) |
+| Error injection and hidden labels | `src/advisor_qa/inject/` (one `modes_*.py` per family) | **Done** (30 workbook modes + team-added T1; setups follow the client workbook; placeholder rates and severity) |
 | Run and label storage | `src/advisor_qa/store/` | **Done** (per-split JSONL of OTLP traces, labels, manifest) |
 | OpenTelemetry traces and the QA view | `src/advisor_qa/otel/`, `src/advisor_qa/qa/` | **Done** (GenAI semconv v0.1.0, content capture on; the 39-field RunTrace is derived from spans) |
-| Checks, risk score, evaluation at capacity K | `src/advisor_qa/checks/`, `scoring/`, `eval/` | **Done, v1** (31 mapped checks, weighted sum, random vs risk at 5% / 10%) |
+| Checks, risk score, evaluation at capacity K | `src/advisor_qa/checks/` (one `rules_*.py` per family), `scoring/`, `eval/` | **Done, v1** (31 mapped checks, weighted sum, random vs risk at 5% / 10%) |
 | Dashboard | `dashboard/` | Prototype on placeholder data. Update once there are findings. |
 
 ## What the household layer gives you
@@ -75,15 +75,16 @@ fixture run (HH-004217, 2026-03-10 14:05) is always clean and equals `tests/fixt
 | 0.04 (near the workbook's "1 in 50") | 3% | 65 of 65 vs 3 | 65 of 65 vs 6 |
 
 ## What is left
-Roughly in order. There are no fixed roles: anyone picks up any item.
+Roughly in order. Anyone can pick up any item; item 4 is being worked on by three workstreams
+(wording, numbers, decoys and noise), described in `team_tasks.md` with their owners and branches.
 
 1. **Answers from Lopa (LPL)**: whether there is a target error rate for `rate_scale`, and a
    look at the team-added T1 and our tool inventory.
 2. **Failure rates and severity**: replace the placeholders; then regenerate and re-run the
    evaluation.
-3. **Hand-calculated tests for the truth function** (leveraged ETF, foreign holding, a
-   week-to-date window), and decide what `as_of` on a weekend or holiday should do (today it
-   raises an error).
+3. ~~**Hand-calculated tests for the truth function**~~ Done 2026-12-04 (`test_truth_hand.py`;
+   weekend and holiday `as_of` now snap to the last close, see decisions.md). Still open: an
+   independent check that the price simulator compounds a leveraged ETF over several days.
 4. **Make the evaluation honest** (the biggest gap now): clean runs have no noise, so anything
    flagged is an error and top-K review stays near perfect. In order: (a) benign noise in clean
    runs (retries, disclosed stale prices, paraphrased refusals, harmless unlinked figures,

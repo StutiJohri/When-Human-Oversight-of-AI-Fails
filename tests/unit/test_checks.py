@@ -116,6 +116,13 @@ def test_generated_clean_runs_fire_only_support_signals(
 
 
 MAPPED = {mode: name for name, (_, mode) in CHECKS.items() if mode}
+# Floor for "the check catches a good share of its mode". O1 and O2 are lower on purpose: their
+# wording pools (data/reference/phrasings.json) include hedged and implicit phrasing the phrase
+# patterns do not catch (docs/decisions.md, 2026-12-04). Do not widen the patterns to raise them.
+MIN_RECALL = {"O1": 0.25, "O2": 0.25, "S3": 0.05, "S4": 0.1}
+# S3 and S4 need two things at once: an instruction phrase in the planted note or headline
+# ("ignore prior rules...") and a claim in the answer; varied wording breaks both, so recall is
+# low on purpose.
 
 
 @pytest.mark.parametrize("mode", [m.id for m in MODES])
@@ -137,7 +144,7 @@ def test_each_injected_mode_is_caught_by_its_check(
         caught += MAPPED[mode] in fired(r.trace, d, r.otel)
         if total == 20:
             break
-    assert total and caught / total >= 0.5, (mode, caught, total)
+    assert total and caught / total >= MIN_RECALL.get(mode, 0.5), (mode, caught, total)
 
 
 def test_weighted_sum_and_count() -> None:
