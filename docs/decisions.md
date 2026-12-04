@@ -171,3 +171,44 @@ each marked calibrated, design or assumption.
   uses the data checks, S4's check uses the O4 check. A pure move: the generated dataset and
   every check flag are byte-identical before and after. The order of the four supporting checks
   in `CHECKS` changed (they now sit with their family).
+
+## 2026-12-04: stream B — magnitude distributions and partial application (`feat/magnitudes`)
+
+**Problem.** Each D/C mode applied one fixed transformation at full strength (D4 always
+2-for-1 on the largest ETF; C2 negated every bond; C7 always /100). The checks were therefore
+trivially tuned to that exact signature, and every error was far past its threshold.
+
+**Changes** (`inject/modes_data.py`, `inject/modes_calc.py`; config block `injection.magnitudes:`).
+
+| Mode | Old behaviour | New behaviour |
+|------|--------------|--------------|
+| D4 | 2-for-1 on the largest ETF | Ratio drawn from {integer 2–20} ∪ {fractional 1.1–1.9} (30 % fractional); target chosen from top-3 ETFs by value |
+| D1 | Stale NAV on **all** mutual funds | Stale NAV on a uniform[1, N] random subset of in-scope fund positions |
+| D6 | Home-close on **all** foreign positions | Home-close on a uniform[1, N] random subset |
+| C7 | Always /100 (bps shown as pct) | Divisor drawn uniformly from {10, 100} |
+| C1 | Gap 60–180 min (always above 15-min threshold) | Gap 10–180 min (can fall below `QUOTE_SPREAD = 15 min`) |
+| C2 | Negate **all** bond holdings | Negate a uniform[1, N] random subset |
+| C4 | Delta-one for **all** nonlinear instruments | Delta-one for a uniform[1, N] random subset |
+| C5 | Offset ±2–8 % of base | Offset ±0.2–8 % (smaller cases included) |
+| C6 | Drop a term from the top-3 holdings by value | Drop any term uniformly (smallest term sometimes dropped) |
+
+**Design choices.**
+- Distribution bounds are in `config/default.yaml` under `injection.magnitudes:` and in
+  `pipeline/params.py` (`MagnitudesParams`), loaded once at module import by `_mag()`.
+- Partial application uses uniform[1, N] (not a fixed rate) so every run always has at least
+  one affected position but sometimes only one.
+- D4 fractional ratios 1.10–1.18× produce a < 15 % one-day move and escape `implausible_move`
+  (MAX_MOVE = 15 % for non-leveraged). This is intentional; it is not a threshold loosening.
+- C7 /100 on a tiny portfolio move (|pct| < ~0.05 %) rounds to "0.00 %" and also escapes
+  `percent_scale` (tolerance = 0.05 + 0.02 × |expected|). No threshold was changed.
+- C1 gaps 10–14 min (below `QUOTE_SPREAD = 15 min`) escape `mixed_timestamps`. No threshold was
+  changed.
+- C6 dropping a small term can fall below `0.5 + DOLLAR_TOL × N` tolerance. No threshold was
+  changed.
+- conftest.py added at repo root to put `src/` on `sys.path` (the editable-install `.pth` file
+  was not being processed after re-clone on this machine).
+
+**Check recall by magnitude bucket (train split, rate_scale = 1.0).**
+_To be filled after the data is generated and the train split is evaluated. See task E._
+
+**Thresholds.** No check threshold was changed. All existing thresholds are retained verbatim.

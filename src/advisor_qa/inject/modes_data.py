@@ -1,5 +1,6 @@
 """Data integrity (D1-D7): the mutation and the exposure rule of each mode."""
 
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -11,13 +12,30 @@ from advisor_qa.inject.base import (
     _price_hook,
 )
 from advisor_qa.pipeline.agent import Faults, RunState
+from advisor_qa.pipeline.params import MagnitudesParams, load_pipeline_config
+
+_FUND_TYPES = {"mutual_fund", "bond_fund", "target_date_fund"}
+
+
+@lru_cache(maxsize=1)
+def _mag() -> MagnitudesParams:
+    """Magnitude distribution parameters, loaded once from config/default.yaml."""
+    _, _, inj = load_pipeline_config()
+    return inj.magnitudes
 
 
 def d1(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
-    """Stale mutual fund NAV: the official (previous day's) NAV instead of the indicative one."""
+    """Stale mutual fund NAV: a random subset of in-scope funds use the official (prior-day) NAV
+    instead of the indicative intraday NAV (partial application)."""
+    fund_ids = sorted({p.instrument_id for p in ctx.positions if p.instrument_type in _FUND_TYPES})
+    n = len(fund_ids)
+    # Pick between 1 and n funds to affect (uniform draw; partial when n > 1)
+    k = int(rng.integers(1, n + 1))
+    perm = rng.permutation(n)
+    targets = {fund_ids[int(i)] for i in perm[:k]}
 
     def fn(ins: str, quote: dict[str, Any], st: RunState) -> None:
-        if quote["source"] == "indicative_nav":
+        if quote["source"] == "indicative_nav" and ins in targets:
             px, as_of = st.world.prices.published_price(ins, st.q.timestamp)
             quote.update(price=px, as_of=as_of.isoformat(), source="nav")
 
@@ -44,14 +62,33 @@ def d3(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
 
 
 def d4(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
-    """Corporate action: a 2-for-1 split on the largest ETF shows in the price, not the quantity."""
-    etfs = [p for p in ctx.positions if ctx.world.kind(p.instrument_id) == "etf"]
-    target = max(etfs, key=lambda p: p.qty * ctx.world.prices.prior_close(
-        p.instrument_id, ctx.q.timestamp.date()))  # fmt: skip
+    """Corporate action: a split on an ETF shows in the price, not the quantity.
+
+    The split ratio is drawn from a distribution that includes:
+    - Integer N-for-1 splits in [d4_integer_ratio_min, d4_integer_ratio_max]  (most common)
+    - Fractional price-adjustments in [d4_fractional_min, d4_fractional_max]  (rarer)
+    The target is chosen from the top-d4_target_top_n ETFs by value, not always the largest.
+    Small fractional ratios (< 1.18×) produce a < 15 % move and escape the implausible_move check.
+    """
+    mag = _mag()
+    etfs = sorted(
+        [p for p in ctx.positions if ctx.world.kind(p.instrument_id) == "etf"],
+        key=lambda p: p.qty * ctx.world.prices.prior_close(p.instrument_id, ctx.q.timestamp.date()),
+        reverse=True,
+    )
+    # Pick target from the top-N ETFs by value (not always the largest)
+    n_top = min(mag.d4_target_top_n, len(etfs))
+    target = etfs[int(rng.integers(n_top))]
+
+    # Draw split ratio
+    if rng.random() < mag.d4_fractional_prob:
+        ratio = float(rng.uniform(mag.d4_fractional_min, mag.d4_fractional_max))
+    else:
+        ratio = float(rng.integers(mag.d4_integer_ratio_min, mag.d4_integer_ratio_max + 1))
 
     def fn(ins: str, quote: dict[str, Any], st: RunState) -> None:
         if ins == target.instrument_id:
-            quote["price"] = round(quote["price"] / 2, 6)
+            quote["price"] = round(quote["price"] / ratio, 6)
 
     f.tool.append(_price_hook(fn))
 
@@ -81,10 +118,22 @@ def d5(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
 
 
 def d6(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
-    """Foreign holding priced at the home-market close (market closed) instead of fair value."""
+    """Foreign holding priced at the home-market close (market closed) instead of fair value.
+
+    Applies to a random subset of foreign holdings (partial application): when the household
+    has multiple foreign positions, only some are affected, diluting the dollar error.
+    """
+    foreign_ids = sorted(
+        {p.instrument_id for p in ctx.positions if p.instrument_type == "foreign_equity"}
+    )
+    n = len(foreign_ids)
+    # Pick between 1 and n foreign holdings to affect
+    k = int(rng.integers(1, n + 1))
+    perm = rng.permutation(n)
+    targets = {foreign_ids[int(i)] for i in perm[:k]}
 
     def fn(ins: str, quote: dict[str, Any], st: RunState) -> None:
-        if quote["source"] == "fair_value":
+        if quote["source"] == "fair_value" and ins in targets:
             px, as_of = st.world.prices.published_price(ins, st.q.timestamp)
             quote.update(price=px, as_of=as_of.isoformat(), source="home_close")
 
