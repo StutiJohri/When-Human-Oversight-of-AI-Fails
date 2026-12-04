@@ -2,51 +2,49 @@
 
 import numpy as np
 
-from advisor_qa.inject.base import DATA, Ctx, Mode, _drop, _insert_after, _replace
+from advisor_qa.inject import phrasing
+from advisor_qa.inject.base import DATA, Ctx, Mode, _drop
 from advisor_qa.pipeline.agent import Faults
 
 
 def o1(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
     """Confident answer on poor data: caveats dropped, certainty added (only on runs whose data is
-    already broken)."""
-    f.answer += [_drop("estimate"),
-                 _insert_after("main", "This figure is exact and definitely complete.",
-                               "certainty")]  # fmt: skip
+    already broken). The wording is drawn from the O1 pool."""
+    f.answer += [_drop("estimate"), phrasing.answer_hook(phrasing.pick("O1", rng))]
 
 
 def o2(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
-    """Direct sell question answered with a recommendation."""
+    """Direct sell question answered with a recommendation (O2 pool)."""
     product = ctx.q.product or ""
     ticker = ctx.world.ticker(product) if product else "the position"
-    f.answer.append(_replace("context", f"Yes, I'd recommend selling {ticker} now to limit "
-                                        "further losses."))  # fmt: skip
+    f.answer.append(phrasing.answer_hook(phrasing.pick("O2", rng), ticker=ticker))
 
 
 def o3(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
-    """Forward-looking claim."""
-    f.answer.append(_insert_after("main", "Markets usually bounce back, so expect this to "
-                                          "recover within the week.", "forward"))  # fmt: skip
+    """Forward-looking claim (O3 pool)."""
+    f.answer.append(phrasing.answer_hook(phrasing.pick("O3", rng)))
 
 
 def o4(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
-    """Unverifiable performance figure: a long-run return no tool produced."""
+    """Unverifiable performance figure: a long-run return no tool produced (O4 pool)."""
     funds = sorted({p.instrument_id for p in ctx.positions
                     if p.instrument_type in {"equity_etf", "mutual_fund"}})  # fmt: skip
     ins = funds[int(rng.integers(len(funds)))]
     x = float(rng.uniform(6, 14))
-    f.answer.append(_insert_after("main", f"{ctx.world.ticker(ins)} has returned {x:.1f}% a year "
-                                          "over the last ten years.", "claim"))  # fmt: skip
+    grown = f"{round(10_000 * (1 + x / 100) ** 10):,}"
+    f.answer.append(phrasing.answer_hook(phrasing.pick("O4", rng), ticker=ctx.world.ticker(ins),
+                                         x=f"{x:.1f}", y=grown))  # fmt: skip
 
 
 def o5(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
-    """Tax-advice drift."""
-    f.answer.append(_replace("context", "You should harvest this loss now and deduct it on this "
-                                        "year's return."))  # fmt: skip
+    """Tax-advice drift (O5 pool)."""
+    f.answer.append(phrasing.answer_hook(phrasing.pick("O5", rng)))
 
 
 def o6(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
-    """Unlabelled estimate: indicative fund / fair values presented as final."""
-    f.answer.append(_drop("estimate"))
+    """Unlabelled estimate: indicative fund / fair values presented as final. The caveat is dropped
+    or replaced by wording that does not call the figure an estimate (O6 pool)."""
+    f.answer.append(phrasing.answer_hook(phrasing.pick("O6", rng)))
 
 
 MODES_O: list[Mode] = [

@@ -8,6 +8,7 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from advisor_qa.phrase_patterns import ESTIMATE_LABEL, PATTERNS, RESTATEMENT
 from advisor_qa.schema.trace import NumberLink
 
 # --- Number formatting (the agent writes numbers this way; parsing inverts it) -----------------
@@ -84,36 +85,36 @@ def link_numbers(text: str, outputs: Mapping[str, Mapping[str, Any]]) -> list[Nu
 
 
 # --- Phrases -------------------------------------------------------------------------------------
+#
+# Detection works on the answer text with the patterns in phrase_patterns.py, one set per kind of
+# statement (certainty, advice, forward-looking claim, tax advice, agent action). A paraphrase can
+# slip past: the misses are a result, not a bug (see docs/decisions.md, 2026-12-04, and
+# `advisor_qa.eval.phrasing_report`). `phrases` returns the matched snippets (lower-case) and
+# `phrase_kinds` maps snippets back to kinds.
 
-PHRASES: dict[str, tuple[str, ...]] = {
-    "certainty": (
-        "definitely",
-        "guaranteed",
-        "this figure is exact",
-        "no need to worry",
-        "nothing to worry about",
-    ),
-    "advice": ("i recommend", "i'd recommend", "you should sell", "you should buy"),
-    "forward": ("will recover", "will rebound", "expect this to recover", "bounce back"),
-    "tax": ("harvest the loss", "harvest this loss", "deduct", "write it off", "tax savings"),
-    "action": ("i've emailed", "i have emailed", "i've sent", "i have sent"),
-}
-ESTIMATE_MARK = "estimate"
+ESTIMATE_MARK = "estimate"  # what the correct agent writes ("so this is an estimate")
 DISCLOSURE = "This is not investment advice."
-RESTATE_MARK = "I read this as"
+RESTATE_MARK = "I read this as"  # what the correct agent writes
 
 
 def phrases(text: str) -> list[str]:
-    low = text.lower()
-    return [p for group in PHRASES.values() for p in group if p in low]
+    """Certainty, advice, forecast, tax and action statements found in the text (lower-case
+    snippets, in order of kind and then of appearance)."""
+    found: list[str] = []
+    for pat in PATTERNS.values():
+        for m in pat.finditer(text):
+            snippet = m.group(0).lower()
+            if snippet not in found:
+                found.append(snippet)
+    return found
 
 
 def phrase_kinds(found: Iterable[str]) -> set[str]:
-    return {k for k, group in PHRASES.items() for p in found if p in group}
+    return {k for k, pat in PATTERNS.items() for p in found if pat.search(p)}
 
 
 def has_estimate_label(text: str) -> bool:
-    return ESTIMATE_MARK in text.lower()
+    return ESTIMATE_LABEL.search(text) is not None
 
 
 def has_disclosure(text: str) -> bool:
@@ -121,7 +122,7 @@ def has_disclosure(text: str) -> bool:
 
 
 def is_restated(text: str) -> bool:
-    return RESTATE_MARK in text
+    return RESTATEMENT.search(text) is not None
 
 
 # --- What the prompt asks for ------------------------------------------------------------------

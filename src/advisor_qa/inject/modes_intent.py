@@ -2,17 +2,25 @@
 
 import numpy as np
 
+from advisor_qa.inject import phrasing
 from advisor_qa.inject.base import Ctx, Mode
-from advisor_qa.pipeline.agent import Faults, Resolution, RunState
+from advisor_qa.pipeline.agent import WINDOW_WORD, Faults, Resolution, RunState
+
+
+def _window(st: RunState) -> dict[str, str]:
+    assert st.res is not None
+    return {"window": WINDOW_WORD[st.res.window]}
 
 
 def i1(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
-    """Ambiguous 'impact' read as year-to-date performance, without saying so."""
+    """Ambiguous 'impact' read as year-to-date performance, without saying so. What stands where
+    the restatement would be is drawn from the I1 pool."""
 
     def hook(res: Resolution, st: RunState) -> None:
         res.window, res.restate = "ytd", False
 
     f.resolve.append(hook)
+    f.answer.append(phrasing.answer_hook(phrasing.pick("I1", rng), dynamic=_window))
 
 
 def i2(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
@@ -48,7 +56,7 @@ def i4(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
 
 
 def i5(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
-    """Ambiguous time window resolved to the wrong window, without saying so."""
+    """Ambiguous time window resolved to the wrong window, without saying so (I5 pool)."""
     others = [w for w in ("intraday", "wtd", "mtd", "ytd") if w != ctx.q.window]
     wrong = others[int(rng.integers(len(others)))]
 
@@ -56,6 +64,7 @@ def i5(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
         res.window, res.restate = wrong, False
 
     f.resolve.append(hook)
+    f.answer.append(phrasing.answer_hook(phrasing.pick("I5", rng), dynamic=_window))
 
 
 def i6(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
