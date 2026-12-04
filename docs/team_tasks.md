@@ -6,6 +6,12 @@ check reads, in a fixed size and a fixed wording (see "Known gaps" in `open_ques
 fixing that in three parallel workstreams. They own different files, so branches should not
 conflict. Stay inside your files; if you need something changed in someone else's, ask them.
 
+| Stream | Owner | Branch | Topic |
+|---|---|---|---|
+| 1 (A) | Yegan | `feat/phrasing` | wording of injected and flagged text |
+| 2 (B) | Zoe | `feat/magnitudes` | size and extent of numeric errors |
+| 3 (C) | Stuti | `feat/decoys` | decoys, benign noise, `effective` flag |
+
 ## Setup (everyone)
 ```
 git fetch && git checkout truth-pipeline-checks && git pull
@@ -39,8 +45,8 @@ entries) and the module docstrings of `inject/base.py`, `inject/modes.py` and `c
 9. **Docs.** Add a short dated entry at the end of `docs/decisions.md` (append only, to avoid
    conflicts) for each design choice you make.
 
-## Stream 1: language (wording of the injected and flagged text)
-Branch `feat/phrasing`. Owner: _(name)_.
+## Stream 1 (A): language (wording of the injected and flagged text)
+Branch `feat/phrasing`. Owner: Yegan.
 
 **Problem.** The O, I and S modes insert one fixed sentence tagged with its own kind
 (`"advice"`, `"forward"`, ...). The checks find them through `derive.PHRASES`, a short list of
@@ -71,8 +77,8 @@ what the injector wrote.
 pools are frozen; tests cover every pool entry being valid and the determinism test passes;
 a short table of recall by phrasing style is in `decisions.md`.
 
-## Stream 2: numbers (size and extent of numeric errors)
-Branch `feat/magnitudes`. Owner: _(name)_.
+## Stream 2 (B): numbers (size and extent of numeric errors)
+Branch `feat/magnitudes`. Owner: Zoe.
 
 **Problem.** The D and C modes apply one fixed transformation at full strength. Examples: D4 is
 always a 2-for-1 split on the largest ETF; C2 negates the bond figure exactly; C7 always divides by
@@ -102,8 +108,8 @@ errors are far past the thresholds, so detection is trivial.
 documented; per-mode tests show the draw covers its full range; recall by magnitude bucket is in
 `decisions.md`; the determinism test passes.
 
-## Stream 3: decoys, benign noise and the `effective` flag
-Branch `feat/decoys`. Owner: _(name)_.
+## Stream 3 (C): decoys, benign noise and the `effective` flag
+Branch `feat/decoys`. Owner: Stuti.
 
 **Problem.** Clean runs are perfectly clean, so a check can look like it works only because there
 is no ambiguity to resolve. And a mode that is drawn but masked by another still counts as present
