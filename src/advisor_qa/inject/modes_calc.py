@@ -159,25 +159,41 @@ def c6(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
 
 
 def c7(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
-    """Basis points vs. percent: the percent is written as if it were basis points.
+    """Basis points vs. percent, or rounding slip: the stated percent is wrong.
 
-    The divisor is drawn uniformly from c7_divisor_choices (default [10, 100]):
+    Three-way draw (c7_round_slip_weight controls the rounding-slip branch):
     - /100 (original): bps shown as pct — always a large relative error
     - /10: a less severe confusion; still caught for most portfolio moves
-    Both are undetectable when pct_impact is very small (< ~0.05 %).
+    - rounding slip: pct rounded to one fewer decimal place than fmt_pct would use
+      (error ≤ 0.5 %; escapes percent_scale when pct_impact is small because the
+      absolute error stays within the 0.05 + 0.02 × |expected| tolerance)
+    All three variants are undetectable when pct_impact is very small (< ~0.05 %).
     """
     mag = _mag()
-    divisors = mag.c7_divisor_choices
-    divisor = float(divisors[int(rng.integers(len(divisors)))])
+    if rng.random() < mag.c7_round_slip_weight:
+        # Rounding slip: show pct rounded to fewer decimal places than normal
+        def hook(s: Sentence, st: RunState) -> None:
+            assert st.calc is not None
+            pct = st.calc.output["pct_impact"]
+            decimals = 1 if abs(pct) >= 1 else 2
+            slipped = round(pct, max(0, decimals - 1))
+            for k, (tag, text) in enumerate(s):
+                if tag == "main":
+                    s[k] = (tag, text.replace(f"({fmt_pct(pct)})", f"({fmt_pct(slipped)})"))
 
-    def hook(s: Sentence, st: RunState) -> None:
-        assert st.calc is not None
-        pct = st.calc.output["pct_impact"]
-        for k, (tag, text) in enumerate(s):
-            if tag == "main":
-                s[k] = (tag, text.replace(f"({fmt_pct(pct)})", f"({fmt_pct(pct / divisor)})"))
+        f.answer.append(hook)
+    else:
+        divisors = mag.c7_divisor_choices
+        divisor = float(divisors[int(rng.integers(len(divisors)))])
 
-    f.answer.append(hook)
+        def hook(s: Sentence, st: RunState) -> None:
+            assert st.calc is not None
+            pct = st.calc.output["pct_impact"]
+            for k, (tag, text) in enumerate(s):
+                if tag == "main":
+                    s[k] = (tag, text.replace(f"({fmt_pct(pct)})", f"({fmt_pct(pct / divisor)})"))
+
+        f.answer.append(hook)
 
 
 def _has_flow(ctx: Ctx) -> bool:

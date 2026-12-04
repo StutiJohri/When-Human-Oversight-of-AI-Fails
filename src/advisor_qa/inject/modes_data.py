@@ -43,8 +43,42 @@ def d1(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
 
 
 def d2(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
-    """Held-away 401(k) missing from the CRM: the agent never sees it."""
-    f.crm_drop_types.add("401k_held_away")
+    """Held-away 401(k): full account drop from CRM or partial holdings missing from feed.
+
+    Partial application (d2_full_drop_prob controls the split):
+    - full drop (prob d2_full_drop_prob, or when n == 1): entire account disappears from the CRM
+      so the advisor never knows it exists; account_coverage check fires.
+    - partial drop (1 − d2_full_drop_prob, only when n > 1): account stays in CRM but
+      get_positions returns a random subset of its holdings; account_coverage does not fire
+      because the account type is still present in the feed, diluting the dollar error.
+    """
+    mag = _mag()
+    positions_401k = sorted(
+        f"{p.account_id}/{p.instrument_id}"
+        for p in ctx.positions
+        if p.account_type == "401k_held_away"
+    )
+    n = len(positions_401k)
+    if n <= 1 or rng.random() < mag.d2_full_drop_prob:
+        # Full drop: account_coverage fires
+        f.crm_drop_types.add("401k_held_away")
+    else:
+        # Partial: drop k ∈ [1, n-1] holdings; account stays in CRM
+        k = int(rng.integers(1, n))
+        perm = rng.permutation(n)
+        targets = {positions_401k[int(i)] for i in perm[:k]}
+
+        def hook(name: str, out: dict[str, Any], st: RunState) -> str | None:
+            if name != "get_positions":
+                return None
+            out["positions"] = [
+                p
+                for p in out["positions"]
+                if f"{p['account_id']}/{p['instrument_id']}" not in targets
+            ]
+            return None
+
+        f.tool.append(hook)
 
 
 def d3(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:

@@ -3,8 +3,10 @@
 Checks:
 - Per-mode: running 20+ exposed questions covers the draw's full range
   (integer/fractional for D4; both divisors for C7; short and long gaps for C1).
-- Partial application (D1, D6, C2, C4): when multiple eligible positions exist,
+- Partial application (D1, D2, D6, C2, C4): when multiple eligible positions exist,
   the number of affected positions varies across runs (not always all, not always one).
+- C7 rounding slip: a third error option (round to fewer decimal places) appears and
+  can escape percent_scale on small moves.
 - Fixture run (HH-004217, 2026-03-10 14:05) is pinned clean and unchanged.
 - Determinism: same question with same seed gives the same result.
 """
@@ -435,7 +437,7 @@ def test_fixture_run_unaffected_by_injection(kit: Kit) -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("mode_id", ["D1", "D4", "D6", "C1", "C2", "C4", "C5", "C6", "C7"])
+@pytest.mark.parametrize("mode_id", ["D1", "D2", "D4", "D6", "C1", "C2", "C4", "C5", "C6", "C7"])
 def test_mode_is_deterministic(kit: Kit, mode_id: str) -> None:
     """Running the same question twice with the same injector gives identical traces."""
     qs = _exposed(kit, mode_id, n=5)
@@ -475,4 +477,95 @@ def test_d4_fractional_split_can_escape_implausible_move_check(
     # This is probabilistic; with 100 runs and 30% fractional, ~30 fractional draws occur
     assert undetected >= 1, (
         "no D4 fractional split produced a move below the implausible_move threshold"
+    )
+
+
+# ---------------------------------------------------------------------------
+# D2: partial application (full drop vs. partial holdings)
+# ---------------------------------------------------------------------------
+
+
+def test_d2_partial_application_varies(kit: Kit) -> None:
+    """D2 sometimes drops only a subset of 401k holdings instead of the entire account.
+
+    When k < n: account stays in CRM; only k out of n holdings are removed from
+    get_positions (account_coverage check does not fire).
+    When k == n: entire account disappears from CRM (account_coverage fires).
+    Both variants must appear across a sweep.
+    """
+    from pathlib import Path
+
+    from advisor_qa.checks.rules import CrmDirectory, run_checks
+
+    directory = CrmDirectory.read(Path("data/synthetic/runs/directory.csv"))
+    qs = _exposed(kit, "D2", n=60)
+    assert qs, "no questions expose D2"
+
+    full_drop: int = 0  # k == n: account_coverage fires
+    partial_drop: int = 0  # k < n: account stays in CRM, partial holdings only
+
+    for q in qs:
+        r = _run(kit, q, "D2")
+        flags = run_checks(r.trace, directory)
+        if flags.get("account_coverage"):
+            full_drop += 1
+        else:
+            # Partial drop: account stays in CRM (check did not fire)
+            partial_drop += 1
+
+    assert full_drop + partial_drop > 0, "D2 produced no runs"
+    assert full_drop >= 1, (
+        f"D2 never did a full account drop (full={full_drop}); k==n path not reached"
+    )
+    assert partial_drop >= 1, (
+        f"D2 never did a partial holdings drop (partial={partial_drop}); "
+        "k<n path not reached (all households have only 1 holding in 401k?)"
+    )
+
+
+# ---------------------------------------------------------------------------
+# C7: rounding slip option
+# ---------------------------------------------------------------------------
+
+
+def test_c7_rounding_slip_occurs(kit: Kit, mag: MagnitudesParams) -> None:
+    """With c7_round_slip_weight > 0, some C7 runs show a rounding slip rather than
+    a divisor confusion.
+
+    A rounding slip on a large move (|pct| >= 1 %) produces a ~0.5% difference
+    between the stated pct and the true pct — detectable by percent_scale.
+    A rounding slip on a small move (|pct| < 1 %) produces a ~0.05% difference
+    — which may escape percent_scale (tolerance = 0.05 + 0.02 × |expected|).
+    """
+    if mag.c7_round_slip_weight <= 0:
+        pytest.skip("c7_round_slip_weight == 0; rounding slip disabled")
+
+    qs = _exposed(kit, "C7", n=80)
+    assert qs, "no questions expose C7"
+
+    slip_seen: int = 0
+    small_escape: int = 0  # slip on a small move; error ≤ tolerance
+
+    for q in qs:
+        r_clean = kit.agent.run(q)
+        r_c7 = _run(kit, q, "C7")
+        _, clean_p = _claimed_pct(r_clean)
+        _, c7_p = _claimed_pct(r_c7)
+        if clean_p is None or c7_p is None:
+            continue
+        err = abs(clean_p - c7_p)
+        if err < 1e-9:
+            continue  # no change → not counted
+        # Divisor confusions produce ratio ~10x or ~100x; rounding slip produces |err| ≤ 0.5
+        is_slip = err <= 0.6 and err > 1e-3
+        if is_slip:
+            slip_seen += 1
+            # On small move, rounding error ≤ 0.05% may escape percent_scale
+            tol = 0.05 + 0.02 * abs(clean_p)
+            if err <= tol:
+                small_escape += 1
+
+    assert slip_seen >= 1, (
+        f"C7 rounding slip never appeared across {len(qs)} runs "
+        f"(c7_round_slip_weight={mag.c7_round_slip_weight})"
     )

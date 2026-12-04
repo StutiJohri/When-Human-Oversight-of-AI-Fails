@@ -36,8 +36,11 @@ class MagnitudesParams(BaseModel):
     d4_fractional_min: float = 1.1
     d4_fractional_max: float = 1.9
     d4_target_top_n: int = 3
-    # C7: divisor confusion
+    # D2: full-account-drop vs. partial-holdings probability
+    d2_full_drop_prob: float = 0.6  # P(entire 401k disappears from CRM); rest → partial holdings
+    # C7: divisor confusion and rounding slip
     c7_divisor_choices: list[int] = [10, 100]
+    c7_round_slip_weight: float = 0.25  # probability of rounding slip instead of divisor confusion
     # C1: timestamp gap (in 5-minute increments)
     c1_minutes_min: int = 2
     c1_minutes_max: int = 36
