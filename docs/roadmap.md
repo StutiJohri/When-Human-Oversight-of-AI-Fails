@@ -1,6 +1,6 @@
 # Roadmap: what is done, what is left, who does what
 
-Last updated 2026-11-20. Decisions behind the finished work are in `decisions.md`; unresolved
+Last updated 2026-12-04. Decisions behind the finished work are in `decisions.md`; unresolved
 questions are in `open_questions.md`.
 
 ## Status
@@ -15,9 +15,9 @@ questions are in `open_questions.md`.
 | Household split | `src/advisor_qa/world/split.py`, `split_households.csv` | **Done** (60/20/20 seeded, fixture in train, diagonal with the date split) |
 | Ground-truth portfolio impact | `src/advisor_qa/truth/` | **Done** (`Truth.impact`; fixture -$21,700 from the price layer) |
 | Questions, mock tools, correct agent, clean traces | `src/advisor_qa/pipeline/` | **Done** (10 question kinds; provisional tools; `clean_run.json` is the generated fixture run) |
-| Error injection and hidden labels | `src/advisor_qa/inject/` | **Done** (all 30 modes; placeholder rates and severity) |
+| Error injection and hidden labels | `src/advisor_qa/inject/` (one `modes_*.py` per family) | **Done** (all 30 modes; placeholder rates and severity) |
 | Run and label storage | `src/advisor_qa/store/` | **Done** (per-split JSONL, manifest) |
-| Checks, risk score, evaluation at capacity K | `src/advisor_qa/checks/`, `scoring/`, `eval/` | **Done, v1** (30 mapped checks, weighted sum, random vs risk at 5% / 10%) |
+| Checks, risk score, evaluation at capacity K | `src/advisor_qa/checks/` (one `rules_*.py` per family), `scoring/`, `eval/` | **Done, v1** (30 mapped checks, weighted sum, random vs risk at 5% / 10%) |
 | Dashboard | `dashboard/` | Prototype on placeholder data. Update once there are findings. |
 
 ## What the household layer gives you
@@ -78,9 +78,9 @@ C (checks and evaluation).
    Each is a config or small code change once answered.
 2. **Failure rates and severity** (A, B): replace the placeholders; then regenerate and re-run
    the evaluation.
-3. **Independent tests for the truth function** (A): hand-calculated cases (leveraged ETF, foreign
-   holding, a week-to-date window), and decide what `as_of` on a weekend or holiday should do
-   (today it raises an error).
+3. ~~**Independent tests for the truth function**~~ Done 2026-12-04 (`test_truth_hand.py`;
+   weekend and holiday `as_of` now snap to the last close, see decisions.md). Still open: an
+   independent check that the price simulator compounds a leveraged ETF over several days.
 4. **Harder checks to fool** (C): the checks were written next to the mutations, so results are
    optimistic. Options: someone other than the injector's author writes or reviews checks; make
    mutations noisier (e.g. vary the wording of advice and forward-looking claims); add an intent

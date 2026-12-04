@@ -49,12 +49,11 @@ These are in `config/default.yaml` or `instruments.csv`. Change them if a collab
 
 ## Known gaps
 Things that work but are weaker than they look. None blocks the current pipeline.
-- **The truth function is only checked independently on the fixture.** The correct agent and the
-  truth function read the same true prices (mutual-fund indicative NAVs are set equal to the true
-  value), so "clean runs match the truth" shows the two add up the same way, not that the truth
-  is right. The fixture's -$21,700 comes from the hand-off, so it is the one independent anchor.
-  Hand-calculated cases would close this (roadmap, "What is left").
-- **`as_of` on a weekend or holiday** raises an error instead of snapping to the last close.
+- **The truth function is checked independently on a small hand-built world and the fixture.**
+  `test_truth_hand.py` covers the arithmetic (leveraged compounding, foreign and fund true value
+  versus published, week-to-date across a holiday, weekends). The correct agent and the truth
+  function still read the same true prices on real runs, so "clean runs match the truth" alone
+  proves little. Not covered: whether the price simulator compounds leveraged ETFs correctly.
 - **Checks were written next to the mutations**, so each check knows the trace signature its
   mutation leaves. The 7.5x lift at `rate_scale` 0.2 is close to the ceiling and is an upper bound.
 - **Masked modes keep their label.** When two modes on a run interact (e.g. D3 drops the account

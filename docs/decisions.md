@@ -147,3 +147,27 @@ each marked calibrated, design or assumption.
 - **Risk score v1:** weighted sum of flags, weight = suite severity of the mapped test. Ties at
   the K cut-off are broken by a seeded draw per run. Random review is reported as the mean and
   5-95% band of 1,000 seeded draws.
+
+## 2026-12-04: weekends and holidays, independent truth tests, module layout
+- **`as_of` on a weekend or holiday snaps to the last close** (it used to raise). "Today" then
+  means the last trading day's session, prior close to close, so a Saturday question gets Friday's
+  move. A `since` on a non-trading day moves forward to the next trading day; if that is after
+  `as_of` (since Saturday, as_of Sunday) the impact is zero. `since` after `as_of`, or before the
+  first trading day of the window, still raises. Questions are still generated on trading days
+  only; this matters for anyone calling `Truth.impact` directly.
+- **Independent truth tests** (`tests/unit/test_truth_hand.py`): a hand-built four-instrument
+  price world (ETF, 2x leveraged ETF, mutual fund, foreign listing) with a holiday and a weekend.
+  Expected values were worked out on paper. Covers intraday, account scope, the true value versus
+  the stale published price for the fund and the foreign listing, a leveraged week-to-date window
+  that compounds, weekend and holiday as-of, and `since` on a weekend. This checks the truth
+  function's arithmetic; that the price simulator itself compounds a leveraged ETF correctly is
+  still only covered by `test_prices.py`.
+- **Injectors and checks are split by failure-mode family**, so people can work in parallel
+  without touching the same file. `inject/base.py` (run context, `Mode`, hook helpers, exposure
+  helper shared by D and C, `DATA`) plus `inject/modes_{data,calc,intent,output,security}.py`, each
+  with its mutations and a `MODES_*` list of exposure rules; `inject/modes.py` only assembles
+  them. Likewise `checks/common.py` plus `checks/rules_{data,calc,intent,output,security}.py`,
+  each with a `CHECKS_*` dict; `checks/rules.py` assembles them. Cross-family reads: O1's check
+  uses the data checks, S4's check uses the O4 check. A pure move: the generated dataset and
+  every check flag are byte-identical before and after. The order of the four supporting checks
+  in `CHECKS` changed (they now sit with their family).
