@@ -50,8 +50,8 @@ Things that work but are weaker than they look. None blocks the current pipeline
   `test_truth_hand.py` (2026-12-04) covers the arithmetic: leveraged compounding, foreign and
   fund true value versus published, week-to-date across a holiday, weekends. Since 2026-11-23
   the correct agent estimates funds instead of reading the true value, and tests check that its
-  error equals the estimation error exactly. Not covered: whether the price simulator compounds
-  leveraged ETFs correctly over several days.
+  error equals the estimation error exactly. `test_leveraged_compounding.py` checks that the simulator's published closes compound
+  the leveraged ETFs' daily resets over several days.
 - **Checks were written next to the mutations, and clean runs have no noise.** Since the traces
   became OpenTelemetry (2026-11-23) no field labels a fault, but every fault still leaves some
   evidence and clean runs leave none, so top-K review stays near perfect (7.6x at `rate_scale`

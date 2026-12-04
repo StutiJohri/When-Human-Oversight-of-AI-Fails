@@ -452,3 +452,14 @@ Full-drop recall is 100 % (all D2 runs with full drop are caught); partial-drop 
   (`{since}`, `{x}%`) and the S3 pool a blanket safety claim, to match `main`'s modes. The
   phrasing report reads answers from the stored traces.
 
+## 2026-12-04: leveraged ETFs are checked as compounding daily resets
+`tests/unit/test_leveraged_compounding.py` checks the published closes (what the truth function
+reads), not just the model's daily returns: (1) the compounding step by hand (a 2x ETF whose
+underlying moves +10%, -10%, +10% ends +15.2%, not +17.8% or +20%); (2) SSO's daily return is 2x
+SPY's and its 2, 5, 20, 60 and 120-day returns equal the product of (1 + 2 x SPY's daily return),
+worked out from SPY's closes alone, with a window where this differs from 2x SPY's window return
+by more than half a point; (3) TQQQ's window returns equal the product of (1 + 3 x the tech
+factor), rebuilt from the model's components. Both a closes-add-instead-of-compound change and a
+wrong multiple were confirmed to fail it. Tolerance 1e-6 on returns (closes are rounded to six
+decimals).
+
