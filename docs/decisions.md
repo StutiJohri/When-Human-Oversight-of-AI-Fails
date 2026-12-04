@@ -220,3 +220,13 @@ each marked calibrated, design or assumption.
   text says; only the text half of the check is wording-sensitive.
 - **Floors in `test_checks.py`.** The "each mode is caught by its check" floor of 0.5 is lowered
   to 0.25 for O1 and O2, on purpose. Do not widen the patterns to raise it.
+- **Keep the regex; no trained encoder.** We considered replacing the patterns with a trained
+  classifier (a fine-tuned encoder for advice, forecast, tax and certainty, and for restated
+  interpretations) and decided against it for version 1. The only labelled text we have is the
+  text our own injectors write, so an encoder would learn the injectors' wording and the
+  detector would read back the injection again, with the leakage hidden inside the weights
+  instead of visible in a pattern list. Regexes are inspectable, deterministic and cheap, and
+  their misses are legible: the hedged and implicit variants they miss are the result we report
+  (recall by style, above), not a defect to train away. A zero-shot language-model classifier or
+  reviewer that never sees the pools is a possible independent baseline later (roadmap item 4),
+  not a replacement for the rule checks.
