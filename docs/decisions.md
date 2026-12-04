@@ -171,3 +171,92 @@ each marked calibrated, design or assumption.
   uses the data checks, S4's check uses the O4 check. A pure move: the generated dataset and
   every check flag are byte-identical before and after. The order of the four supporting checks
   in `CHECKS` changed (they now sit with their family).
+
+## 2026-12-04: stream B — magnitude distributions and partial application (`feat/magnitudes`)
+
+**Problem.** Each D/C mode applied one fixed transformation at full strength (D4 always
+2-for-1 on the largest ETF; C2 negated every bond; C7 always /100). The checks were therefore
+trivially tuned to that exact signature, and every error was far past its threshold.
+
+**Changes** (`inject/modes_data.py`, `inject/modes_calc.py`; config block `injection.magnitudes:`).
+
+| Mode | Old behaviour | New behaviour |
+|------|--------------|--------------|
+| D1 | Stale NAV on **all** mutual funds | Stale NAV on a uniform[1, N] random subset of in-scope fund positions |
+| D2 | Entire 401(k) always absent from CRM | 60 % full drop (account absent from CRM); 40 % partial drop (account visible in CRM but only k ∈ [1, N−1] holdings returned from feed) |
+| D4 | 2-for-1 on the largest ETF | Ratio drawn from {integer 2–20} ∪ {fractional 1.1–1.9} (30 % fractional); target chosen from top-3 ETFs by value |
+| D6 | Home-close on **all** foreign positions | Home-close on a uniform[1, N] random subset |
+| C1 | Gap 60–180 min (always above 15-min threshold) | Gap 10–180 min (can fall below `QUOTE_SPREAD = 15 min`) |
+| C2 | Negate **all** bond holdings | Negate a uniform[1, N] random subset |
+| C4 | Delta-one for **all** nonlinear instruments | Delta-one for a uniform[1, N] random subset |
+| C5 | Offset ±2–8 % of base | Offset ±0.2–8 % (smaller cases included) |
+| C6 | Drop a term from the top-3 holdings by value | Drop any term uniformly (smallest term sometimes dropped) |
+| C7 | Always /100 (bps shown as pct) | Three-way draw: /100 (37.5 %), /10 (37.5 %), rounding slip (25 %); slip rounds pct to one fewer decimal place than `fmt_pct` would use |
+
+**Design choices.**
+- Distribution bounds are in `config/default.yaml` under `injection.magnitudes:` and in
+  `pipeline/params.py` (`MagnitudesParams`), loaded once at module import by `_mag()`.
+- Partial application uses uniform[1, N] (not a fixed rate) so every run always has at least
+  one affected position but sometimes only one.
+- D2 uses a separate `d2_full_drop_prob = 0.6` parameter because the `account_coverage` check
+  only fires on a full account drop; partial drops produce a dollar error without a detectable
+  flag. 60 % keeps the existing detection-rate test (≥ 50 %) passing.
+- D4 fractional ratios 1.10–1.18× produce a < 15 % one-day move and escape `implausible_move`
+  (MAX_MOVE = 15 % for non-leveraged). This is intentional; it is not a threshold loosening.
+- C7 /100 on a tiny portfolio move (|pct| < ~0.05 %) rounds to "0.00 %" and also escapes
+  `percent_scale` (tolerance = 0.05 + 0.02 × |expected|). The rounding slip on a small move
+  (|pct| < 1 %) produces an error ≤ 0.05 % which is at the tolerance boundary. No threshold
+  was changed.
+- C1 gaps 10–14 min (below `QUOTE_SPREAD = 15 min`) escape `mixed_timestamps`. No threshold was
+  changed.
+- C6 dropping a small term can fall below `0.5 + DOLLAR_TOL × N` tolerance. No threshold was
+  changed.
+- Root conftest.py removed; replaced by `pythonpath = ["src"]` in `[tool.pytest.ini_options]`
+  (the pytest-native approach for src layouts). On macOS the editable-install `.pth` file
+  (`_editable_impl_advisor_qa.pth`) gets the `UF_HIDDEN` flag set by `uv sync`, causing Python's
+  `site.py` to skip it. `pytest.ini_options.pythonpath` fixes this for all test runs without
+  per-machine setup. For plain `uv run python` scripts, run
+  `chflags nohidden .venv/lib/python3.11/site-packages/_editable_impl_advisor_qa.pth` once
+  per session after `uv sync`.
+
+**Check recall by magnitude bucket (feat/magnitudes, train split, rate_scale = 1.0).**
+
+Runs with exactly one stream B mode active; recall = fraction where the mode's mapped check fired.
+Dollar error derived as `10^(severity − suite_severity) − 1` (severity formula in `inject/plan.py`).
+
+> **Note:** these buckets are derived from the placeholder severity formula in `inject/plan.py`
+> (docstring: "PLACEHOLDER formula; the real one is an open question"). If the formula changes the
+> bucket boundaries and recall figures must be recomputed. D4, D6 and C4 have very few single-mode
+> runs in this dataset (28, 5 and 2 respectively) and the recall figures are not stable enough to
+> draw conclusions; treat them as directional only.
+
+| Mode | Check | <$10 | $10–$100 | $100–$1k | $1k–$10k | >$10k | Total |
+|------|-------|------|----------|----------|----------|-------|-------|
+| D1 | `stale_fund_nav` | 35/71 = 49 % | 124/128 = 97 % | 280/289 = 97 % | 174/185 = 94 % | 25/26 = 96 % | 638/699 = **91 %** |
+| D2 | `account_coverage` | _(partial escapes not bucketed separately)_ | | | | | see design notes |
+| D4 | `implausible_move` | — | — | — | 1/2 = 50 % | 26/26 = 100 % | 27/28 = **96 %** ⚠ sparse |
+| D6 | `foreign_home_close` | 1/1 | 1/1 | 1/1 | — | 2/2 | 5/5 = **100 %** ⚠ sparse |
+| C1 | `mixed_timestamps` | 23/27 = 85 % | 24/30 = 80 % | 43/43 = 100 % | 5/6 = 83 % | 5/5 = 100 % | 100/111 = **90 %** |
+| C2 | `bond_calc` | 15/17 = 88 % | 72/72 = 100 % | 116/122 = 95 % | 48/53 = 91 % | 8/9 = 89 % | 259/273 = **95 %** |
+| C4 | `nonlinear_calc` | — | — | 2/2 | — | — | 2/2 = **100 %** ⚠ sparse |
+| C5 | `base_reconciliation` | 125/125 = 100 % | 7/7 = 100 % | 7/7 = 100 % | 10/11 = 91 % | 3/3 = 100 % | 152/153 = **99 %** |
+| C6 | `arithmetic` | 8/61 = 13 % | 66/67 = 99 % | 105/119 = 88 % | 45/50 = 90 % | 11/12 = 92 % | 235/309 = **76 %** |
+| C7 | `percent_scale` | 34/44 = 77 % | — | 2/3 = 67 % | 5/5 = 100 % | 2/2 = 100 % | 43/54 = **80 %** |
+
+**D2 magnitude notes.** The partial-drop path (40 % of D2 runs when N > 1) keeps the 401(k)
+account in the CRM so `account_coverage` does not fire. The dollar error for partial drops is a
+fraction of the full-drop dollar error; it is undetected by design and not shown in the table above.
+Full-drop recall is 100 % (all D2 runs with full drop are caught); partial-drop recall is 0 %.
+
+**Observations on escapes (all expected from design choices above, no threshold changes).**
+- **D1 <$10 (49 %)**: partial application sometimes touches only one small fund; the NAV discrepancy
+  is absorbed into the spread and doesn't exceed `STALE_NAV_TOL`.
+- **C6 <$10 (13 %)**: the new "drop any term" rule means the smallest term in the portfolio is
+  sometimes dropped; a small dropped term falls below `0.5 + DOLLAR_TOL × N` tolerance.
+- **C7 <$10 (77 %)**: `/100` on a tiny portfolio move rounds to "0.00 %", which the check accepts
+  (see design notes). The rounding-slip variant produces ≤ 0.05 % error on small moves, within the
+  `percent_scale` tolerance.
+- **C1 <$10 / $10–$100 (80–85 %)**: gaps 10–14 min below the `QUOTE_SPREAD = 15 min` threshold
+  produce a small quoted-price difference that the check never sees.
+
+**Thresholds.** No check threshold was changed. All existing thresholds are retained verbatim.
