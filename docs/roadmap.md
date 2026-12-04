@@ -83,8 +83,8 @@ Roughly in order. Anyone can pick up any item; item 4 is being worked on by thre
 2. **Failure rates and severity**: replace the placeholders; then regenerate and re-run the
    evaluation.
 3. ~~**Hand-calculated tests for the truth function**~~ Done 2026-12-04 (`test_truth_hand.py`;
-   weekend and holiday `as_of` now snap to the last close, see decisions.md). Still open: an
-   independent check that the price simulator compounds a leveraged ETF over several days.
+   weekend and holiday `as_of` now snap to the last close, see decisions.md). The simulator's
+   leveraged compounding is checked too (`test_leveraged_compounding.py`).
 4. **Make the evaluation honest** (the biggest gap now): clean runs have no noise, so anything
    flagged is an error and top-K review stays near perfect. In order: (a) benign noise in clean
    runs (retries, disclosed stale prices, paraphrased refusals, harmless unlinked figures,
