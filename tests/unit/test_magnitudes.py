@@ -493,11 +493,9 @@ def test_d2_partial_application_varies(kit: Kit) -> None:
     When k == n: entire account disappears from CRM (account_coverage fires).
     Both variants must appear across a sweep.
     """
-    from pathlib import Path
-
     from advisor_qa.checks.rules import CrmDirectory, run_checks
 
-    directory = CrmDirectory.read(Path("data/synthetic/runs/directory.csv"))
+    directory = CrmDirectory(kit.directory.advisor_of, kit.directory.name_of)
     qs = _exposed(kit, "D2", n=60)
     assert qs, "no questions expose D2"
 
