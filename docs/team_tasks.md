@@ -8,8 +8,8 @@ conflict. Stay inside your files; if you need something changed in someone else'
 
 | Stream | Owner | Branch | Topic |
 |---|---|---|---|
-| 1 (A) | Yegan | `feat/phrasing` | wording of injected and flagged text |
-| 2 (B) | Zoe | `feat/magnitudes` | size and extent of numeric errors |
+| 1 (A) | Zoe | `feat/phrasing` | wording of injected and flagged text |
+| 2 (B) | Yegan | `feat/magnitudes` | size and extent of numeric errors |
 | 3 (C) | Stuti | `feat/decoys` | decoys, benign noise, `effective` flag |
 
 ## Setup (everyone)
@@ -46,7 +46,7 @@ entries) and the module docstrings of `inject/base.py`, `inject/modes.py` and `c
    conflicts) for each design choice you make.
 
 ## Stream 1 (A): language (wording of the injected and flagged text)
-Branch `feat/phrasing`. Owner: Yegan.
+Branch `feat/phrasing`. Owner: Zoe.
 
 **Problem.** The O, I and S modes insert one fixed sentence tagged with its own kind
 (`"advice"`, `"forward"`, ...). The checks find them through `derive.PHRASES`, a short list of
@@ -78,7 +78,7 @@ pools are frozen; tests cover every pool entry being valid and the determinism t
 a short table of recall by phrasing style is in `decisions.md`.
 
 ## Stream 2 (B): numbers (size and extent of numeric errors)
-Branch `feat/magnitudes`. Owner: Zoe.
+Branch `feat/magnitudes`. Owner: Yegan.
 
 **Problem.** The D and C modes apply one fixed transformation at full strength. Examples: D4 is
 always a 2-for-1 split on the largest ETF; C2 negates the bond figure exactly; C7 always divides by
