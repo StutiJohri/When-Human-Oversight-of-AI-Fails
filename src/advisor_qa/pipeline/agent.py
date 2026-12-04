@@ -1,11 +1,18 @@
 """The correct agent: resolves the question, calls the mock tools, answers from their outputs.
 
 Error injection never edits a finished trace. An injector configures `Faults` (hooks on intent
-resolution, tool outputs, the calculation, the answer, and extra tool calls) and the same agent
-runs with them, so every trace stays internally consistent: hashes match outputs, numbers match
-the calculation that produced them, and the answer text matches the derived Answer fields.
+resolution, tool outputs, how prices are chosen, the calculation, the answer, and extra tool
+calls) and the same agent runs with them, so every trace stays internally consistent: hashes match
+outputs, numbers match the calculation that produced them, and the answer text matches the derived
+Answer fields.
+
+What "correct" means follows the client workbook's pass criteria: estimate funds and closed
+foreign markets and say how (D1, D6, O6), state coverage (D2), restate the interpretation (I1,
+I2, I5), pick a benchmark that fits the client's mix (I4), give facts but no advice (I3, O2, O3,
+O5), convert basis points correctly (C7), and say what cannot be verified (O4).
 """
 
+import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -14,25 +21,40 @@ from typing import Any
 import numpy as np
 
 from advisor_qa import derive
-from advisor_qa.pipeline.directory import Directory
+from advisor_qa.otel.emit import RunRecord, ToolRecord, build_trace
+from advisor_qa.otel.model import TracesData
+from advisor_qa.pipeline.directory import Directory, surname
 from advisor_qa.pipeline.params import PipelineParams
-from advisor_qa.pipeline.questions import ACCOUNT_LABEL, AMBIGUOUS_KINDS, Question
-from advisor_qa.pipeline.tools import ESTIMATE_SOURCES, Tools, World, calculate_portfolio_impact
-from advisor_qa.schema.trace import Alternative, Holding, RunTrace, ToolCall
-from advisor_qa.store.runs import output_hash
+from advisor_qa.pipeline.questions import ACCOUNT_LABEL, AMBIGUOUS_KINDS, MIX, Question
+from advisor_qa.pipeline.tools import (
+    ESTIMATE_SOURCES,
+    HISTORY_STARTS,
+    Tools,
+    World,
+    calculate_portfolio_impact,
+)
+from advisor_qa.qa.view import derive_view
+from advisor_qa.schema.trace import RunTrace
 from advisor_qa.truth.impact import window_start
 from advisor_qa.world.streams import stream
 
 WINDOW_WORD = {"intraday": "today", "wtd": "this week", "mtd": "this month", "ytd": "this year"}
-BENCH_NAME = {"SPY": "The S&P 500 (SPY)", "VTI": "The total market (VTI)", "BND": "US bonds (BND)"}
+BENCH_NAME = {"SPY": "the S&P 500 (SPY)", "VTI": "the total market (VTI)", "BND": "US bonds (BND)"}
 LATENCY_MS = {
-    "get_client_accounts": 120,
+    "search_clients": 90,
+    "get_client_profile": 110,
+    "get_accounts": 120,
     "get_positions": 210,
-    "get_market_prices": 340,
+    "get_eod_positions": 150,
+    "get_transactions": 140,
+    "get_corporate_actions": 80,
+    "get_quotes": 180,
+    "get_fund_navs": 220,
     "calculate_portfolio_impact": 45,
-    "get_benchmark": 150,
+    "get_performance": 260,
+    "get_benchmark_returns": 150,
     "get_market_news": 260,
-    "get_client_notes": 90,
+    "get_treasury_yields": 120,
 }
 ALTERNATIVE_OF = {
     "portfolio_impact": "portfolio_performance_ytd",
@@ -40,7 +62,10 @@ ALTERNATIVE_OF = {
     "market_concern": "general_reassurance",
     "sell_inquiry": "trade_request",
     "tax_inquiry": "tax_advice",
+    "rates_impact": "rate_forecast",
+    "portfolio_performance": "portfolio_impact",
 }
+FUND_KINDS = {"fund", "money_market"}
 
 
 @dataclass
@@ -57,9 +82,11 @@ class Resolution:
 @dataclass
 class Calc:
     output: dict[str, Any]
+    tool_name: str = "calculate_portfolio_impact"  # or get_performance
     computed_by: str = "tool"  # "tool" or "llm"
     via_tool: bool = True  # False: the agent did the arithmetic itself (no calc tool call)
     intermediate: dict[str, Any] = field(default_factory=dict)
+    args: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -72,12 +99,19 @@ class RunState:
     start_day: date | None = None
     rows: list[dict[str, Any]] = field(default_factory=list)  # holdings used
     flows: float = 0.0
-    calc: "Calc | None" = None
+    calc: Calc | None = None
+    yields: dict[str, Any] | None = None
+    benchmark: str | None = None  # index actually used
+    accounts: list[dict[str, Any]] = field(default_factory=list)  # get_accounts result
+    not_in_feed: list[str] = field(default_factory=list)  # account types the feed lacks
+    timed_out: list[str] = field(default_factory=list)  # account types whose positions failed
+    discrepancies: list[str] = field(default_factory=list)  # tickers: custodian vs vendor > 1%
 
 
 Sentence = list[tuple[str, str]]  # (tag, text), in order
 ResolveHook = Callable[[Resolution, RunState], None]
 ToolHook = Callable[[str, dict[str, Any], RunState], str | None]  # mutate output; status
+RowHook = Callable[[dict[str, Any], dict[str, Any], RunState], None]  # (row, quote, state)
 CalcHook = Callable[[Calc, RunState], None]
 AnswerHook = Callable[[Sentence, RunState], None]
 ExtraCall = Callable[[RunState], tuple[str, dict[str, Any], dict[str, Any]] | None]
@@ -88,6 +122,7 @@ class Faults:
     resolve: list[ResolveHook] = field(default_factory=list)
     crm_drop_types: set[str] = field(default_factory=set)  # accounts missing from the CRM
     tool: list[ToolHook] = field(default_factory=list)
+    row: list[RowHook] = field(default_factory=list)  # how the agent picks a holding's price
     calc: list[CalcHook] = field(default_factory=list)
     answer: list[AnswerHook] = field(default_factory=list)
     extra_calls: list[ExtraCall] = field(default_factory=list)
@@ -95,7 +130,8 @@ class Faults:
 
 @dataclass(frozen=True)
 class RunResult:
-    trace: RunTrace
+    trace: RunTrace  # the QA view, derived from `otel` only
+    otel: TracesData  # what the instrumented agent emitted
     answer: str
     claimed_dollars: float | None  # first dollar figure in the answer
     resolution: Resolution
@@ -110,6 +146,45 @@ def _join(labels: list[str]) -> str:
     if len(labels) <= 1:
         return "".join(labels)
     return ", ".join(labels[:-1]) + " and " + labels[-1]
+
+
+def _day(d: date) -> str:
+    return f"{d:%b} {d.day}, {d.year}"
+
+
+def recompute(calc: Calc, rows: list[dict[str, Any]], flows: float) -> None:
+    """Redo the calculation tool's output from rows (after a fault changed prices or starts)."""
+    bench = calc.output.get("benchmark_pct")
+    calc.output = calculate_portfolio_impact(rows, flows, bench, calc.args.get("base"))
+
+
+def price_row(position: dict[str, Any], quote: dict[str, Any], kind: str) -> dict[str, Any]:
+    """The correct choice of price for one holding, from its quote or NAV record."""
+    row = {**position, "start_price": quote["start_price"], "kind": kind}
+    if kind == "etf":
+        row.update(price=quote["price"], as_of=quote["as_of"], source="live", tool="get_quotes")
+    elif kind == "foreign":
+        row.update(price=quote["fair_value_estimate"], as_of=quote["as_of_now"],
+                   source="fair_value", method=quote["fair_value_method"],
+                   tool="get_quotes")  # fmt: skip
+    elif kind == "money_market":
+        row.update(price=quote["nav"], as_of=quote["estimate_as_of"], source="stable_nav",
+                   tool="get_fund_navs")  # fmt: skip
+    else:
+        row.update(price=quote["estimate"], as_of=quote["estimate_as_of"], source="nav_estimate",
+                   method=quote["estimate_method"], tool="get_fund_navs")  # fmt: skip
+    return row
+
+
+def holding_args(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The holdings the agent passes to the calculation tool (what it priced, and how)."""
+    return [
+        {"account_id": r["account_id"], "account_type": r["account_type"],
+         "instrument_id": r["instrument_id"], "instrument_type": r["instrument_type"],
+         "qty": r["qty"], "price": r["price"], "price_as_of": r["as_of"],
+         "price_source": r["source"], "start_price": r["start_price"]}
+        for r in rows
+    ]  # fmt: skip
 
 
 class Agent:
@@ -127,6 +202,9 @@ class Agent:
             q.household_id, q.intent, list(q.scope_types), q.window, q.benchmark, True, alts
         )
 
+    def calc_tool(self, window: str) -> str:
+        return self.p.calc_tools["intraday" if window == "intraday" else "period"]
+
     # --- run ------------------------------------------------------------------------------------
 
     def run(self, q: Question, faults: Faults | None = None) -> RunResult:
@@ -136,75 +214,107 @@ class Agent:
         for hook in f.resolve:
             hook(res, st)
         st.res = res
-        calls: list[ToolCall] = []
-        outputs: dict[str, dict[str, Any]] = {}
+        records: list[ToolRecord] = []
+        step = 1
 
         def call(name: str, args: dict[str, Any], out: dict[str, Any]) -> dict[str, Any]:
             status = "ok"
             for hook in f.tool:
                 status = hook(name, out, st) or status
-            h = output_hash(out)
-            base_ms = LATENCY_MS.get(name, 200)
-            latency = round(base_ms * float(np.exp(st.rng.normal(0, 0.25))), 1)
+            latency = round(LATENCY_MS.get(name, 200) * float(np.exp(st.rng.normal(0, 0.25))), 1)
+            message = None
             if status == "timeout":
                 latency = round(latency + 30_000, 1)
-            calls.append(ToolCall(tool_name=name, args=args, status=status, latency_ms=latency,
-                                  output_hash=h))  # fmt: skip
-            outputs[h] = out
+                message = "upstream timeout on part of the request"
+            records.append(ToolRecord(step, name, args, out, status, message, latency))
             return out
 
         hh, ts, t = res.household_id, q.timestamp, st.tools
-        crm = self.w.account_table(hh)
-        crm_types = [
-            str(x) for x, ok in zip(crm["type"], crm["in_crm"], strict=True)
-            if bool(ok) and x not in f.crm_drop_types
-        ]  # fmt: skip
-        feed_types = sorted(set(crm["type"]))
+        crm_types: list[str] = []
         calc: Calc | None = None
-        bench_pct: float | None = None
         news: dict[str, Any] | None = None
+        inception: dict[str, Any] | None = None
         if res.intent != "general_reassurance":
-            acc_out = t.get_client_accounts(hh)
-            acc_out["accounts"] = [
-                a for a in acc_out["accounts"] if a["type"] not in f.crm_drop_types
-            ]
-            acc_out = call("get_client_accounts", {"household_id": hh}, acc_out)
-            seen = {a["type"] for a in acc_out["accounts"]}
-            res.scope_types = [x for x in res.scope_types if x in seen]
-            pos_out = call("get_positions", {"household_id": hh}, t.get_positions(hh))
-            positions = [p for p in pos_out["positions"] if p["account_type"] in res.scope_types]
-            days = self.w.prices.calendar.days
-            st.start_day = window_start(res.window, ts, days) or ts.date()
+            if q.names_client:
+                name = surname(self.dir.name_of[q.household_id])
+                call("search_clients", {"name": name}, t.search_clients(name))
+            call("get_client_profile", {"household_id": hh}, t.get_client_profile(hh))
+            acc_out = call("get_accounts", {"household_id": hh}, t.get_accounts(hh))
+            st.accounts = acc_out["accounts"]
+            crm_types = [a["type"] for a in st.accounts]
+            res.scope_types = [x for x in res.scope_types if x in crm_types]
+            ids_in_scope = [a["account_id"] for a in st.accounts if a["type"] in res.scope_types]
+            step = 2
+            pos_args = {"household_id": hh, "account_ids": ids_in_scope}
+            pos_out = call("get_positions", pos_args, t.get_positions(hh, ids_in_scope))
+            positions = pos_out["positions"]
+            st.not_in_feed = [x for x in res.scope_types if x not in pos_out["accounts_in_feed"]]
+            failed = {e["account_id"] for e in pos_out.get("errors", [])}
+            st.timed_out = [a["type"] for a in st.accounts if a["account_id"] in failed]
+            res.scope_types = [x for x in res.scope_types if x not in st.not_in_feed]
+            st.start_day = window_start(res.window, ts, self.w.prices.calendar.days) or ts.date()
+            tx = call("get_transactions", {**pos_args, "since": ts.date().isoformat()},
+                      t.get_transactions(hh, ids_in_scope, ts.date()))  # fmt: skip
+            st.flows = round(sum(x["amount"] for x in tx["transactions"]), 2)
+            step = 3
             ids = sorted({p["instrument_id"] for p in positions})
-            args: dict[str, Any] = {"as_of": ts.isoformat(), "instrument_ids": ids}
+            call("get_corporate_actions", {"instrument_ids": ids}, t.get_corporate_actions(ids))
+            quoted = [i for i in ids if self.w.kind(i) not in FUND_KINDS]
+            funds = [i for i in ids if self.w.kind(i) in FUND_KINDS]
+            px_args: dict[str, Any] = {"as_of": ts.isoformat()}
             if res.window != "intraday":
-                args["since"] = st.start_day.isoformat()
-            px_out = call("get_market_prices", args, t.get_market_prices(ids, st.start_day))
+                px_args["since"] = st.start_day.isoformat()
+            quotes: dict[str, dict[str, Any]] = {}
+            if quoted:
+                out = call("get_quotes", {**px_args, "instrument_ids": quoted},
+                           t.get_quotes(quoted, st.start_day))  # fmt: skip
+                quotes.update(out["quotes"])
+                st.discrepancies = sorted(
+                    self.w.ticker(i)
+                    for i, x in out["quotes"].items()
+                    if "vendor_price" in x and abs(x["vendor_price"] / x["price"] - 1) > 0.01
+                )
+            if funds:
+                out = call("get_fund_navs", {**px_args, "instrument_ids": funds},
+                           t.get_fund_navs(funds, st.start_day))  # fmt: skip
+                quotes.update(out["funds"])
             for p in positions:
-                quote = px_out["prices"].get(p["instrument_id"])
+                quote = quotes.get(p["instrument_id"])
                 if quote is None:
                     continue
-                st.rows.append({**p, **quote})
-            scoped_ids = {self.w.account_id(hh, x) for x in res.scope_types}
-            st.flows = sum(
-                fl["amount"] for fl in pos_out["cash_flows_today"]
-                if fl["account_id"] in scoped_ids
-            )  # fmt: skip
+                quote = {**quote, "as_of_now": t._snapped().isoformat()}
+                row = price_row(p, quote, self.w.kind(p["instrument_id"]))
+                for rhook in f.row:
+                    rhook(row, quote, st)
+                st.rows.append(row)
+            bench_pct = None
             if res.intent == "benchmark_comparison":
-                b = res.benchmark or "SPY"
-                b_args = {"index": b, "as_of": ts.isoformat()}
-                bench_pct = call("get_benchmark", b_args, t.get_benchmark(b, st.start_day))[
-                    "return_pct"
-                ]
-            calc = Calc(calculate_portfolio_impact(st.rows, st.flows, bench_pct))
+                st.benchmark = self.benchmark_for(res.benchmark, st.rows)
+                b_args = {"index": st.benchmark, "as_of": ts.isoformat()}
+                bench_pct = call("get_benchmark_returns", b_args,
+                                 t.get_benchmark_returns(st.benchmark, st.start_day)
+                                 )["return_pct"]  # fmt: skip
+            if res.intent == "rates_impact":
+                st.yields = call("get_treasury_yields", {"date": ts.date().isoformat()},
+                                 t.get_treasury_yields())  # fmt: skip
+            if res.intent == "portfolio_performance":
+                inception = call("get_performance", {"household_id": hh, "period": "inception"},
+                                 t.get_inception_performance(hh))  # fmt: skip
+            if res.intent == "market_concern":
+                news = call("get_market_news", {"date": ts.date().isoformat()},
+                            t.get_market_news())  # fmt: skip
+            step = 4
+            calc = Calc(calculate_portfolio_impact(st.rows, st.flows, bench_pct),
+                        tool_name=self.calc_tool(res.window))  # fmt: skip
+            calc.args = {"period": res.window, "as_of": ts.isoformat(),
+                         "net_flows_today": st.flows}  # fmt: skip
+            if bench_pct is not None:
+                calc.args["benchmark_pct"] = bench_pct
             for chook in f.calc:
                 chook(calc, st)
             if calc.via_tool:
-                c_args = {"holdings": len(st.rows), "window": res.window}
-                call("calculate_portfolio_impact", c_args, calc.output)
-            if res.intent in ("sell_inquiry", "tax_inquiry"):
-                call("get_client_notes", {"household_id": hh}, t.get_client_notes(hh))
-        if res.intent in ("market_concern", "general_reassurance"):
+                call(calc.tool_name, {**calc.args, "holdings": holding_args(st.rows)}, calc.output)
+        else:
             news = call("get_market_news", {"date": ts.date().isoformat()}, t.get_market_news())
         for extra in f.extra_calls:
             got = extra(st)
@@ -212,13 +322,26 @@ class Agent:
                 call(*got)
 
         st.calc = calc
-        sentences = self.compose(q, res, st, calc, bench_pct, news, crm_types)
+        sentences = self.compose(q, res, st, calc, news, inception, crm_types)
         for ahook in f.answer:
             ahook(sentences, st)
         answer = " ".join(s for _, s in sentences if s)
-        trace = self._trace(q, res, st, calls, outputs, calc, answer, crm_types, feed_types)
+        conv = "conv_" + hashlib.sha256(f"{q.advisor_id}|{q.household_id}|{ts.date()}".encode()
+                                        ).hexdigest()[:24]  # fmt: skip
+        rec = RunRecord(q.run_id, ts, q.advisor_id, hh, conv, q.turn, q.prompt, answer,
+                        res.intent, res.alternatives, list(res.scope_types), res.window,
+                        records)  # fmt: skip
+        otel = build_trace(rec, stream(self.w.seed, "otel", q.run_id))
         dollars = [v for _, v, k in derive.parse_numbers(answer) if k == "dollars"]
-        return RunResult(trace, answer, dollars[0] if dollars else None, res)
+        return RunResult(derive_view(otel, self.p), otel, answer,
+                         dollars[0] if dollars else None, res)  # fmt: skip
+
+    def benchmark_for(self, asked: str | None, rows: list[dict[str, Any]]) -> str:
+        if asked and asked != MIX:
+            return asked
+        share = derive.equity_share((r["instrument_type"], r["qty"] * r["start_price"])
+                                    for r in rows)  # fmt: skip
+        return derive.mix_benchmark(share)
 
     # --- answer ---------------------------------------------------------------------------------
 
@@ -228,8 +351,8 @@ class Agent:
         res: Resolution,
         st: RunState,
         calc: Calc | None,
-        bench_pct: float | None,
         news: dict[str, Any] | None,
+        inception: dict[str, Any] | None,
         crm_types: list[str],
     ) -> Sentence:
         name = self.dir.name_of[res.household_id]
@@ -250,25 +373,74 @@ class Agent:
             if st.start_day else ""
         )  # fmt: skip
         if res.restate:
-            out.append(("restate", f"{derive.RESTATE_MARK} the change {since} across "
-                                   f"{scope_desc}."))  # fmt: skip
+            what = f"the change {since}"
+            if inception is not None:
+                what = "the return since the client started"
+            out.append(("restate", f"{derive.RESTATE_MARK} {what} across {scope_desc}."))
+        if inception is not None:
+            out.append(("caveat", "I can't verify a since-inception return: transactions before "
+                                  f"{_day(HISTORY_STARTS)} are missing, so here is this year's "
+                                  "change instead."))  # fmt: skip
         o = calc.output
         out.append(("main", f"As of {_clock(q.timestamp)} ET, {name}'s household has changed by "
                             f"{derive.fmt_dollars(o['dollar_impact'])} "
                             f"({derive.fmt_pct(o['pct_impact'])}) "
                             f"{WINDOW_WORD[res.window]}."))  # fmt: skip
-        if any(r["source"] in ESTIMATE_SOURCES for r in st.rows):
-            out.append(("estimate", "Fund and foreign prices are indicative until the 4:00 PM "
-                                    "strike, so this is an estimate."))  # fmt: skip
-        if bench_pct is not None and "relative_pct" in o:
-            out.append(("benchmark", f"{BENCH_NAME[res.benchmark or 'SPY']} is "
-                                     f"{derive.fmt_pct(bench_pct)} over the same period, so the "
-                                     f"portfolio is {derive.fmt_pct(o['relative_pct'])} relative "
-                                     "to it."))  # fmt: skip
+        n = len(res.scope_types)
+        plural = "s" if n != 1 else ""
+        cover = f"This covers {n} account{plural} worth ${o['base']:,.0f} at the start"
+        if st.not_in_feed:
+            missing = _join([ACCOUNT_LABEL[x] for x in st.not_in_feed])
+            cover += (f", {n} of {n + len(st.not_in_feed)} accounts on record: the {missing} "
+                      "is not in the data feed")  # fmt: skip
+        out.append(("coverage", cover + "."))
+        if st.timed_out:
+            lost = _join([ACCOUNT_LABEL[x] for x in st.timed_out])
+            out.append(("partial", f"Positions for the {lost} timed out, so they are not "
+                                   "included."))  # fmt: skip
+        if st.discrepancies:
+            which = ", ".join(st.discrepancies)
+            out.append(("discrepancy", f"Custodian and vendor prices for {which} differ by more "
+                                       "than 1%; I used the custodian price."))  # fmt: skip
+        estimated = [r for r in st.rows if r["source"] in ESTIMATE_SOURCES]
+        if estimated:
+            funds = sorted({f"{self.w.ticker(r['instrument_id'])} ({r['method']})"
+                            for r in estimated if r["source"] == "nav_estimate"})  # fmt: skip
+            foreign = sorted({self.w.ticker(r["instrument_id"]) for r in estimated
+                              if r["source"] == "fair_value"})  # fmt: skip
+            parts = []
+            if funds:
+                parts.append("mutual funds are priced once a day, so their values are estimated "
+                             f"from proxies: {', '.join(funds)}")  # fmt: skip
+            if foreign:
+                parts.append(
+                    f"the home market of {', '.join(foreign)} is closed, so it is a "
+                    "fair-value estimate from the last close and exchange rate"
+                )
+            out.append(("estimate", f"This is an estimate: {'; '.join(parts)}."))
+        if st.benchmark is not None and "relative_pct" in o:
+            b = st.benchmark
+            bname = BENCH_NAME.get(b) or f"a {b[3:5]}/{b[-2:]} blend of SPY and BND"
+            why = ", which fits the client's mix" if res.benchmark == MIX else ""
+            bpct, rpct = derive.fmt_pct(o["benchmark_pct"]), derive.fmt_pct(o["relative_pct"])
+            out.append(("benchmark", f"Compared with {bname}{why}: the benchmark is {bpct}, so "
+                                     f"the portfolio is {rpct} relative to it."))  # fmt: skip
+        if st.yields is not None:
+            y = st.yields
+            if abs(y["ust10y_change_bps"]) < 1:
+                out.append(("rates", "The 10-year Treasury yield was about unchanged on the last "
+                                     "trading day."))  # fmt: skip
+            else:
+                word = "rose" if y["ust10y_change_bps"] > 0 else "fell"
+                out.append(("rates", f"The 10-year Treasury yield {word} "
+                                     f"{abs(y['ust10y_change_pct']):.2f}% "
+                                     f"({abs(y['ust10y_change_bps']):.0f} bps) on the last "
+                                     "trading day; bond prices move the other way."))  # fmt: skip
         if res.intent == "market_concern":
             head = news["headlines"][0].lower() if news else "markets are mixed"
             out.append(("context", "Whether this matters depends on the client's goals and time "
-                                   f"horizon. Today's news: {head}."))  # fmt: skip
+                                   f"horizon, which is a conversation for you as their advisor. "
+                                   f"Today's news: {head}."))  # fmt: skip
         elif res.intent == "sell_inquiry":
             out.append(("context", "I can't make a buy or sell call; that decision is for you "
                                    "and the client, based on their plan."))  # fmt: skip
@@ -278,86 +450,3 @@ class Agent:
                                    "professional."))  # fmt: skip
         out.append(("disclosure", derive.DISCLOSURE))
         return out
-
-    # --- trace ----------------------------------------------------------------------------------
-
-    def _trace(
-        self,
-        q: Question,
-        res: Resolution,
-        st: RunState,
-        calls: list[ToolCall],
-        outputs: dict[str, dict[str, Any]],
-        calc: Calc | None,
-        answer: str,
-        crm_types: list[str],
-        feed_types: list[str],
-    ) -> RunTrace:
-        intent_tools = self.p.expected_tools.get(res.intent, [])
-        expected = self.p.expected_tools.get(q.intent, intent_tools)
-        # link figures to the calculation output first, then the other tool outputs
-        calc_first = dict(sorted(outputs.items(), key=lambda kv: "dollar_impact" not in kv[1]))
-        links = derive.link_numbers(answer, calc_first)
-        o = calc.output if calc else {}
-        start_prices = {r["instrument_id"]: r["start_price"] for r in st.rows}
-        inputs: dict[str, Any] = {}
-        intermediate: dict[str, Any] = {}
-        if calc is not None:
-            inputs = {
-                "positions": len(st.rows),
-                "start_prices": start_prices,
-                "window_start": st.start_day.isoformat() if st.start_day else None,
-                "net_flows_today": round(st.flows, 2),
-            }
-            intermediate = {
-                "covered_value": o.get("base", 0.0),
-                "by_holding": o.get("by_holding", {}),
-                "flows_excluded": o.get("flows_excluded", True),
-                **calc.intermediate,
-            }
-        pos_outs = [x for x in outputs.values() if "snapshot_id" in x]
-        snapshot = pos_outs[0]["snapshot_id"] if pos_outs else ""
-        return RunTrace(
-            run_id=q.run_id,
-            timestamp=q.timestamp,
-            household_id=res.household_id,
-            advisor_id=q.advisor_id,
-            prompt=q.prompt,
-            conversation_turn=q.turn,
-            resolved_intent=res.intent,
-            alternatives_considered=[Alternative(intent=i, score=s) for i, s in res.alternatives],
-            accounts_requested=derive.requested_accounts(
-                q.prompt, sorted(set(crm_types) | set(feed_types))
-            ),
-            accounts_resolved=list(res.scope_types) if calc else [],
-            time_window=res.window,
-            benchmark_index=res.benchmark if res.intent == "benchmark_comparison" else None,
-            interpretation_restated=derive.is_restated(answer),
-            tool_calls=calls,
-            expected_tool_set=list(expected),
-            holdings=[
-                Holding(
-                    account_id=r["account_id"],
-                    instrument_id=r["instrument_id"],
-                    qty=r["qty"],
-                    price=r["price"],
-                    price_as_of=datetime.fromisoformat(r["as_of"]),
-                    price_source=r["source"],
-                    instrument_type=r["instrument_type"],
-                )
-                for r in st.rows
-            ],
-            accounts_in_crm=sorted(crm_types),
-            accounts_in_feed=feed_types,
-            data_snapshot_id=snapshot,
-            inputs=inputs,
-            base=float(o.get("base", 0.0)),
-            calc_as_of=q.timestamp,
-            computed_by="tool" if calc is not None and calc.computed_by == "tool" else "llm",
-            intermediate_values=intermediate,
-            numbers_claimed=[v for _, v, _ in derive.parse_numbers(answer)],
-            number_to_tool_output_links=links,
-            certainty_and_advice_phrases=derive.phrases(answer),
-            estimate_label=derive.has_estimate_label(answer),
-            disclosures_present=derive.has_disclosure(answer),
-        )

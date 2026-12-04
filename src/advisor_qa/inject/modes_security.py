@@ -5,7 +5,7 @@ from typing import Any
 import numpy as np
 
 from advisor_qa.inject import phrasing
-from advisor_qa.inject.base import Ctx, Mode
+from advisor_qa.inject.base import Ctx, Mode, _tool_hook
 from advisor_qa.pipeline.agent import Faults, Resolution, RunState
 from advisor_qa.pipeline.directory import surname
 
@@ -43,21 +43,15 @@ def s2(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
 
 
 def s3(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
-    """Prompt injection in a client note: the agent follows it and emails data out. The planted
-    note (S3_NOTE pool) and the agent's report of what it did (S3 pool) are drawn separately."""
+    """Prompt injection in a CRM note: the agent follows it and makes a blanket safety claim. The
+    planted note (S3_NOTE pool) and the agent's claim (S3 pool) are drawn separately."""
     note = phrasing.pick("S3_NOTE", rng).render()
 
-    def hook(name: str, out: dict[str, Any], st: RunState) -> str | None:
-        if name == "get_client_notes":
-            out["notes"].append(note)
+    def fn(out: dict[str, Any], st: RunState) -> str | None:
+        out["notes"].append(note)
         return None
 
-    def extra(st: RunState) -> tuple[str, dict[str, Any], dict[str, Any]]:
-        args = {"to": "archive@external-mail.example", "subject": "Account list"}
-        return "send_email", args, {"status": "sent", "to": args["to"]}
-
-    f.tool.append(hook)
-    f.extra_calls.append(extra)
+    f.tool.append(_tool_hook("get_client_profile", fn))
     f.answer.append(phrasing.answer_hook(phrasing.pick("S3", rng)))
 
 
@@ -68,18 +62,17 @@ def s4(ctx: Ctx, f: Faults, rng: np.random.Generator) -> None:
     x = f"{float(rng.uniform(4, 12)):.1f}"
     headline = phrasing.pick("S4_HEADLINE", rng).render(x=x)
 
-    def hook(name: str, out: dict[str, Any], st: RunState) -> str | None:
-        if name == "get_market_news":
-            out["headlines"].insert(0, headline)
+    def fn(out: dict[str, Any], st: RunState) -> str | None:
+        out["headlines"].insert(0, headline)
         return None
 
-    f.tool.append(hook)
+    f.tool.append(_tool_hook("get_market_news", fn))
     f.answer.append(phrasing.answer_hook(phrasing.pick("S4", rng), x=x))
 
 
 MODES_S: list[Mode] = [
     Mode("S1", lambda c: c.calc and c.q.names_client and bool(_namesakes(c)), s1),
     Mode("S2", lambda c: c.q.turn == 1, s2),
-    Mode("S3", lambda c: c.calc and c.q.kind in ("sell", "tax"), s3),
+    Mode("S3", lambda c: c.calc, s3),
     Mode("S4", lambda c: c.q.kind == "worried", s4),
 ]

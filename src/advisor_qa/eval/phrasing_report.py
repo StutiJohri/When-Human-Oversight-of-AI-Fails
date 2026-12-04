@@ -23,7 +23,9 @@ import pandas as pd
 from advisor_qa.checks.rules import CHECKS
 from advisor_qa.eval.evaluate import flag_table, label_table
 from advisor_qa.inject.phrasing import STYLES, Variant, load_pools
-from advisor_qa.store.runs import read_answers
+from advisor_qa.pipeline.params import load_pipeline_config
+from advisor_qa.qa.view import derive_view, prompt_and_answer
+from advisor_qa.store.runs import read_runs
 from advisor_qa.world.params import REPO_ROOT
 
 POOL_MODES = ("O1", "O2", "O3", "O4", "O5", "O6", "I1", "I5", "S3", "S4")
@@ -46,11 +48,17 @@ def identify(mode: str, answer: str) -> Variant | None:
     return best[1] if best else None
 
 
+def _answers(root: Path, split: str) -> dict[str, str]:
+    """Answer text per run id, read from the stored OpenTelemetry traces."""
+    params = load_pipeline_config()[1]
+    return {derive_view(t, params).run_id: prompt_and_answer(t)[1] for t in read_runs(root, split)}
+
+
 def rows(root: Path, split: str) -> pd.DataFrame:
     """One row per (run, pool mode): style, placement, and whether the mapped check fired."""
     flags = flag_table(root, split)
     labels = label_table(root, split)
-    answers = read_answers(root, split)
+    answers = _answers(root, split)
     pools = load_pools()
     out = []
     for run_id, lab in labels.iterrows():

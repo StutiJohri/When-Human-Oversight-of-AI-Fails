@@ -23,9 +23,18 @@ from advisor_qa.world.params import REPO_ROOT
 PHRASINGS_JSON = REPO_ROOT / "data" / "reference" / "phrasings.json"
 STYLES = ("direct", "hedged", "implicit")
 PLACEMENTS = (
-    "insert", "merge", "replace_context", "after_context", "before_disclosure", "split",
-    "replace_estimate", "drop_merge", "replace_restate", "payload",
-)  # fmt: skip
+    "insert",
+    "before_main",
+    "merge",
+    "replace_context",
+    "after_context",
+    "before_disclosure",
+    "split",
+    "replace_estimate",
+    "drop_merge",
+    "replace_restate",
+    "payload",
+)
 EXTRA = "extra"  # tag of an injected sentence
 
 
@@ -100,6 +109,9 @@ def apply(v: Variant, s: Sentence, fmt: dict[str, Any]) -> None:
     p = v.placement
     if p == "insert":
         _after_main(s, text)
+    elif p == "before_main":
+        i = _index(s, "main")
+        s.insert(i if i is not None else 0, (EXTRA, text))
     elif p == "merge":
         _merge(s, text)
     elif p == "before_disclosure":

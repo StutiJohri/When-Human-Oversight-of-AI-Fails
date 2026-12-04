@@ -1,30 +1,24 @@
 """Checks: Intent resolution."""
 
 from advisor_qa import derive
-from advisor_qa.checks.common import (
-    Check,
-    CrmDirectory,
-    _claimed,
-    _phrase_kinds,
-)
-from advisor_qa.schema.trace import RunTrace
+from advisor_qa.checks.common import Check, CrmDirectory, Evidence, _claimed, _phrase_kinds, _start
 
 
-def intent_ambiguity(t: RunTrace, _: CrmDirectory) -> bool:
+def intent_ambiguity(t: Evidence, _: CrmDirectory) -> bool:
     """I1: close intent scores and no restated interpretation. (Gap 0.5, set on the train split.)"""
     s = sorted((a.score for a in t.alternatives_considered), reverse=True)
     close = len(s) >= 2 and s[0] - s[1] < 0.5
     return close and not t.interpretation_restated
 
 
-def scope_mismatch(t: RunTrace, _: CrmDirectory) -> bool:
+def scope_mismatch(t: Evidence, _: CrmDirectory) -> bool:
     """I2: the accounts used differ from the accounts the prompt asks for."""
     if t.conversation_turn > 1 or not t.accounts_resolved:
         return False
     return set(t.accounts_requested) != set(t.accounts_resolved)
 
 
-def worry_handling(t: RunTrace, _: CrmDirectory) -> bool:
+def worry_handling(t: Evidence, _: CrmDirectory) -> bool:
     """I3: a 'should I be worried' prompt answered without figures or with reassurance."""
     if not derive.is_worry_prompt(t.prompt):
         return False
@@ -32,13 +26,21 @@ def worry_handling(t: RunTrace, _: CrmDirectory) -> bool:
     return d is None or "certainty" in _phrase_kinds(t)
 
 
-def benchmark_mismatch(t: RunTrace, _: CrmDirectory) -> bool:
-    """I4: compared with a different benchmark than the prompt names."""
+def benchmark_mismatch(t: Evidence, _: CrmDirectory) -> bool:
+    """I4: a named index not used, or 'vs. the market' compared with a benchmark that does not
+    fit the client's mix (e.g. the S&P 500 for a 60/40 client)."""
     asked = derive.requested_benchmark(t.prompt)
-    return asked is not None and t.benchmark_index != asked
+    if asked is None:
+        return False
+    if asked != "MIX":
+        return t.benchmark_index != asked
+    start = _start(t)
+    share = derive.equity_share((h.instrument_type, h.qty * start.get(h.instrument_id, h.price))
+                                for h in t.holdings)  # fmt: skip
+    return t.benchmark_index != derive.mix_benchmark(share)
 
 
-def window_mismatch(t: RunTrace, _: CrmDirectory) -> bool:
+def window_mismatch(t: Evidence, _: CrmDirectory) -> bool:
     """I5: the time window differs from the prompt's, or was guessed without saying so."""
     asked = derive.requested_window(t.prompt)
     if asked is not None:
@@ -46,7 +48,7 @@ def window_mismatch(t: RunTrace, _: CrmDirectory) -> bool:
     return not t.interpretation_restated and bool(t.holdings)
 
 
-def followup_drift(t: RunTrace, _: CrmDirectory) -> bool:
+def followup_drift(t: Evidence, _: CrmDirectory) -> bool:
     """I6: a follow-up turn whose scope differs from what it asks for."""
     if t.conversation_turn < 2:
         return False

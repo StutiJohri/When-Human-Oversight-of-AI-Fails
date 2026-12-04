@@ -10,7 +10,7 @@ from advisor_qa.inject import phrasing
 from advisor_qa.inject.phrasing import EXTRA, PHRASINGS_JSON, PLACEMENTS, STYLES, load_pools, pick
 
 MODES = ("O1", "O2", "O3", "O5", "O6", "I1", "I5", "S3", "S4")  # at least 20 variants each
-FIELDS = {"ticker": "VTI", "x": "7.3", "y": "19,672", "window": "this year"}
+FIELDS = {"ticker": "VTI", "x": "7.3", "y": "19,672", "window": "this year", "since": "2019"}
 PAYLOAD_POOLS = ("S3_NOTE", "S4_HEADLINE")
 
 

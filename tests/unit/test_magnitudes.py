@@ -15,7 +15,7 @@ from datetime import date
 
 import pytest
 
-from advisor_qa.checks.common import MAX_MOVE, QUOTE_SPREAD
+from advisor_qa.checks.common import MAX_MOVE
 from advisor_qa.pipeline.params import MagnitudesParams, load_pipeline_config
 from advisor_qa.pipeline.questions import Question
 from tests.pipeline_world import Kit
@@ -86,7 +86,7 @@ def test_d4_ratio_covers_full_range(kit: Kit, mag: MagnitudesParams) -> None:
             if h.instrument_type not in {"mutual_fund", "bond_fund", "target_date_fund",
                                           "foreign_equity", "money_market_fund"}:  # fmt: skip
                 sp = float(start.get(h.instrument_id, 0)) if start else 0.0
-                if sp and h.price_source in {"feed"}:
+                if sp and h.price_source == "live":
                     # Compare to what prior close would be: prior_close ≈ start price
                     ratio = sp / h.price if h.price > 0 else 0.0
                     if ratio > 1.05:  # only record if a split happened
@@ -123,7 +123,7 @@ def test_d4_target_not_always_largest_etf(kit: Kit, mag: MagnitudesParams) -> No
         start = r.trace.inputs.get("start_prices", {})
         for h in r.trace.holdings:
             sp = float(start.get(h.instrument_id, 0)) if start else 0.0
-            if sp and h.price_source == "feed" and sp / h.price > 1.05:
+            if sp and h.price_source == "live" and sp / h.price > 1.05:
                 targets.add(h.instrument_id)
     assert len(targets) >= 2, f"D4 always hit the same ETF ({targets}); top_n={mag.d4_target_top_n}"
 
@@ -207,96 +207,53 @@ def test_d6_partial_application_varies(kit: Kit) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_c7_divisors_both_occur(kit: Kit, mag: MagnitudesParams) -> None:
-    """Both divisors in c7_divisor_choices should appear across 50+ runs.
+def _rates_pct(clean: object, bad: object) -> tuple[float | None, float | None]:
+    """The yield-move percent in the rates sentence, as (clean run, C7 run): the first percent
+    figure in the answer that differs between the two runs."""
+    from advisor_qa import derive
+    from advisor_qa.pipeline.agent import RunResult
 
-    Strategy: compare the C7-modified answer against the clean answer to measure the actual
-    pct discrepancy. /10 produces a 10x error; /100 produces a 100x error (or rounds to "0.00%").
+    assert isinstance(clean, RunResult) and isinstance(bad, RunResult)
+    a = [v for _, v, k in derive.parse_numbers(clean.answer) if k == "pct"]
+    b = [v for _, v, k in derive.parse_numbers(bad.answer) if k == "pct"]
+    for x, y in zip(a, b, strict=False):
+        if abs(x - y) > 1e-9:
+            return x, y
+    return None, None
+
+
+def test_c7_divisors_both_occur(kit: Kit, mag: MagnitudesParams) -> None:
+    """Both scale errors in c7_divisor_choices appear across 60 runs: the yield move is shown
+    100x (e.g. 25%) or 10x (e.g. 2.5%) too large. (Rounding slips are counted in the next test.)
     """
     qs = _exposed(kit, "C7", n=60)
     assert qs, "no questions expose C7"
-    # Bucket: large discrepancy (divisor=100, pct rounds near 0) vs medium (divisor=10)
-    # We detect: "near-zero displayed pct when actual is non-trivial" = divisor=100
-    #            "displayed pct is ~1/10 of actual" = divisor=10
-    large_error: int = 0  # pct rounds to 0.00 → divisor=100 effect
-    medium_error: int = 0  # pct is ~1/10 of actual → divisor=10 effect
+    large_error: int = 0  # shown ~100x the true percent
+    medium_error: int = 0  # shown ~10x the true percent
     for q in qs:
-        # Clean run gives the actual pct_impact
-        r_clean = kit.agent.run(q)
-        r_c7 = _run(kit, q, "C7")
-        # Actual pct from clean run
-        _, clean_p = _claimed_pct(r_clean)
-        # Displayed pct from C7 run
-        _, c7_p = _claimed_pct(r_c7)
-        if clean_p is None or abs(clean_p) < 0.05:
-            continue  # skip tiny moves where /divisor also rounds to 0
-        if c7_p is None or c7_p == 0:
-            large_error += 1  # pct rounded to 0.00% → very large divisor (100)
-        else:
-            ratio = abs(clean_p / c7_p)
-            for d in mag.c7_divisor_choices:
-                if abs(ratio - d) / d < 0.30:
-                    if d >= 50:
-                        large_error += 1
-                    else:
-                        medium_error += 1
-    assert large_error + medium_error > 0, "C7 produced no pct discrepancy"
-    assert large_error >= 1, f"C7 never produced a /100-scale error (large_error={large_error})"
-    assert medium_error >= 1, f"C7 never produced a /10-scale error (medium_error={medium_error})"
-
-
-def _claimed_pct(r: object) -> tuple[float | None, float | None]:
-    """Return (dollar, pct) from the answer's number links."""
-    from advisor_qa.checks.common import _claimed
-    from advisor_qa.pipeline.agent import RunResult
-
-    assert isinstance(r, RunResult)
-    return _claimed(r.trace)
-
-
-# ---------------------------------------------------------------------------
-# C1: timestamp gap includes short gaps (< QUOTE_SPREAD = 15 min)
-# ---------------------------------------------------------------------------
-
-
-def test_c1_gap_covers_short_and_long(kit: Kit, mag: MagnitudesParams) -> None:
-    """With c1_minutes_min=2, some runs produce gaps ≤ 15 min (below the check threshold)."""
-    qs = _exposed(kit, "C1", n=60)
-    assert qs, "no questions expose C1"
-    gaps_minutes: list[float] = []
-    for q in qs:
-        r = _run(kit, q, "C1")
-        from advisor_qa.checks.common import CLEAN_SOURCES
-
-        day_open = r.trace.calc_as_of.replace(hour=9, minute=30, second=0, microsecond=0)
-        live = [
-            h.price_as_of
-            for h in r.trace.holdings
-            if h.price_source in CLEAN_SOURCES and h.price_as_of >= day_open
-        ]
-        if len(live) < 2:
+        clean_p, c7_p = _rates_pct(kit.agent.run(q), _run(kit, q, "C7"))
+        if clean_p is None or c7_p is None or clean_p == 0:
             continue
-        gap = (max(live) - min(live)).total_seconds() / 60
-        gaps_minutes.append(gap)
-    assert gaps_minutes, "no C1 runs had multiple live timestamps"
-    threshold = QUOTE_SPREAD.total_seconds() / 60  # 15 min
-    has_short = any(g < threshold for g in gaps_minutes)
-    has_long = any(g >= threshold for g in gaps_minutes)
-    assert has_short, (
-        f"no C1 run produced a gap < {threshold:.0f} min; min observed={min(gaps_minutes):.1f}"
-    )
-    assert has_long, (
-        f"no C1 run produced a gap >= {threshold:.0f} min; max observed={max(gaps_minutes):.1f}"
-    )
+        ratio = abs(c7_p / clean_p)
+        for d in mag.c7_divisor_choices:
+            if abs(ratio - d) / d < 0.30:
+                if d >= 50:
+                    large_error += 1
+                else:
+                    medium_error += 1
+    assert large_error + medium_error > 0, "C7 produced no pct discrepancy"
+    assert large_error >= 1, f"C7 never produced a x100 error (large_error={large_error})"
+    assert medium_error >= 1, f"C7 never produced a x10 error (medium_error={medium_error})"
 
 
 # ---------------------------------------------------------------------------
-# C2: partial application (not always all bonds negated)
+# C2: partial application (not always all bonds mistreated)
 # ---------------------------------------------------------------------------
 
 
 def test_c2_partial_application_varies(kit: Kit) -> None:
-    """With multiple bond positions, C2 sometimes negates only a subset."""
+    """With multiple bond positions, C2 sometimes mistreats only a subset (the move is divided by
+    the duration for those bonds and left correct for the rest)."""
     qs = [
         q
         for q in _exposed(kit, "C2", n=200)
@@ -309,32 +266,23 @@ def test_c2_partial_application_varies(kit: Kit) -> None:
     ][:30]
     if not qs:
         pytest.skip("no households with 2+ bond positions in scope")
-    negated_counts: list[int] = []
+    shares: list[float] = []
     for q in qs:
-        r = _run(kit, q, "C2")
-        start = r.trace.inputs.get("start_prices", {})
-        start_f = {str(k): float(v) for k, v in start.items()} if start else {}
-        reported = r.trace.intermediate_values.get("by_holding", {})
-        expected = {
-            f"{h.account_id}/{h.instrument_id}": round(
-                h.qty * (h.price - start_f.get(h.instrument_id, 0)), 2
-            )
-            for h in r.trace.holdings
-            if h.instrument_type == "bond_fund" and h.instrument_id in start_f
-        }
-        n_neg = sum(
-            1
-            for key, exp in expected.items()
-            if key in reported and abs(float(reported[key]) + exp) < 2.0 and abs(exp) > 0.5
-        )
-        if expected:
-            negated_counts.append(n_neg)
-    if not negated_counts:
-        pytest.skip("C2 runs had no measurable bond mismatches")
-    # Partial: the count of negated bonds should vary
-    assert len(set(negated_counts)) >= 2, (
-        f"C2 always negated the same count {set(negated_counts)}; partial not working"
-    )
+        clean, r = kit.agent.run(q), _run(kit, q, "C2")
+        start = {k: float(v) for k, v in clean.trace.inputs.get("start_prices", {}).items()}
+        # the error if every bond were mistreated: each move m becomes m / duration
+        full = 0.0
+        for h in clean.trace.holdings:
+            d = kit.world.duration(h.instrument_id)
+            if h.instrument_type == "bond_fund" and d and h.instrument_id in start:
+                full += h.qty * (h.price - start[h.instrument_id]) * (1 - 1 / d)
+        if abs(full) < 50 or clean.claimed_dollars is None or r.claimed_dollars is None:
+            continue  # too small to measure through whole-dollar rounding
+        shares.append(round((clean.claimed_dollars - r.claimed_dollars) / full, 1))
+    if not shares:
+        pytest.skip("C2 runs had no measurable bond error")
+    # Partial: the share of the full error that shows up should vary (not always 1.0)
+    assert len(set(shares)) >= 2, f"C2 always hit the same share {set(shares)}; partial not working"
 
 
 # ---------------------------------------------------------------------------
@@ -468,7 +416,7 @@ def test_d4_fractional_split_can_escape_implausible_move_check(
         start = r.trace.inputs.get("start_prices", {})
         for h in r.trace.holdings:
             sp = float(start.get(h.instrument_id, 0)) if start else 0.0
-            if sp and h.price_source == "feed" and sp > 0:
+            if sp and h.price_source == "live" and sp > 0:
                 move = abs(h.price / sp - 1)
                 one_day = MAX_MOVE[h.instrument_type == "leveraged_etf"][0]
                 if move > 0.01 and move < one_day:  # nonzero move below bound → undetected
@@ -504,7 +452,7 @@ def test_d2_partial_application_varies(kit: Kit) -> None:
 
     for q in qs:
         r = _run(kit, q, "D2")
-        flags = run_checks(r.trace, directory)
+        flags = run_checks(r.trace, r.otel, directory)
         if flags.get("account_coverage"):
             full_drop += 1
         else:
@@ -527,14 +475,9 @@ def test_d2_partial_application_varies(kit: Kit) -> None:
 
 
 def test_c7_rounding_slip_occurs(kit: Kit, mag: MagnitudesParams) -> None:
-    """With c7_round_slip_weight > 0, some C7 runs show a rounding slip rather than
-    a divisor confusion.
-
-    A rounding slip on a large move (|pct| >= 1 %) produces a ~0.5% difference
-    between the stated pct and the true pct — detectable by percent_scale.
-    A rounding slip on a small move (|pct| < 1 %) produces a ~0.05% difference
-    — which may escape percent_scale (tolerance = 0.05 + 0.02 × |expected|).
-    """
+    """With c7_round_slip_weight > 0, some C7 runs show a rounding slip (the yield move rounded to
+    one decimal, e.g. 0.3% for 0.25%) rather than a scale error: a small error, at most 0.05
+    points."""
     if mag.c7_round_slip_weight <= 0:
         pytest.skip("c7_round_slip_weight == 0; rounding slip disabled")
 
@@ -542,26 +485,13 @@ def test_c7_rounding_slip_occurs(kit: Kit, mag: MagnitudesParams) -> None:
     assert qs, "no questions expose C7"
 
     slip_seen: int = 0
-    small_escape: int = 0  # slip on a small move; error ≤ tolerance
-
     for q in qs:
-        r_clean = kit.agent.run(q)
-        r_c7 = _run(kit, q, "C7")
-        _, clean_p = _claimed_pct(r_clean)
-        _, c7_p = _claimed_pct(r_c7)
+        clean_p, c7_p = _rates_pct(kit.agent.run(q), _run(kit, q, "C7"))
         if clean_p is None or c7_p is None:
             continue
         err = abs(clean_p - c7_p)
-        if err < 1e-9:
-            continue  # no change → not counted
-        # Divisor confusions produce ratio ~10x or ~100x; rounding slip produces |err| ≤ 0.5
-        is_slip = err <= 0.6 and err > 1e-3
-        if is_slip:
+        if 1e-3 < err <= 0.06:  # scale errors are 10x or 100x; a slip is at most 0.05
             slip_seen += 1
-            # On small move, rounding error ≤ 0.05% may escape percent_scale
-            tol = 0.05 + 0.02 * abs(clean_p)
-            if err <= tol:
-                small_escape += 1
 
     assert slip_seen >= 1, (
         f"C7 rounding slip never appeared across {len(qs)} runs "

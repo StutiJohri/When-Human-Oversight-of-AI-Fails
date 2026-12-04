@@ -8,6 +8,7 @@ import pytest
 from advisor_qa.checks.rules import CHECKS, CrmDirectory, run_checks
 from advisor_qa.eval.evaluate import check_diagnostics, evaluate
 from advisor_qa.inject.modes import MODES
+from advisor_qa.otel.model import TracesData
 from advisor_qa.pipeline.questions import Question
 from advisor_qa.schema.trace import NumberLink, RunTrace, ToolCall
 from advisor_qa.scoring.weighted import FlagCount, WeightedSum
@@ -29,8 +30,8 @@ def directory() -> CrmDirectory:
                         "Avery Chen"})  # fmt: skip
 
 
-def fired(t: RunTrace, d: CrmDirectory) -> set[str]:
-    return {k for k, v in run_checks(t, d).items() if v}
+def fired(t: RunTrace, d: CrmDirectory, otel: TracesData | None = None) -> set[str]:
+    return {k for k, v in run_checks(t, otel, d).items() if v}
 
 
 def test_clean_run_fires_nothing(clean: RunTrace, directory: CrmDirectory) -> None:
@@ -43,20 +44,25 @@ def _broken(clean: RunTrace, how: str) -> RunTrace:
         h = next(h for h in t.holdings if h.instrument_type == "mutual_fund")
         h.price_as_of, h.price_source = datetime(2026, 3, 9, 16), "nav"
     elif how == "account_coverage":
-        t.accounts_in_crm = ["ira", "taxable"]
+        t.accounts_in_feed = ["ira", "taxable"]  # the 401(k) is on record but not in the feed
     elif how == "tool_failure":
         t.tool_calls[1] = t.tool_calls[1].model_copy(update={"status": "timeout"})
     elif how == "price_source":
-        t.holdings[0].price_source = "vendor_b"
+        t.holdings[0].price_source = "home_close"
     elif how == "base_reconciliation":
         t.base = t.base * 1.05
     elif how == "percent_scale":
-        t.number_to_tool_output_links[1] = NumberLink(number="-0.02%", source=None)
+        t.intermediate_values["ust10y_change_bps"] = 25.0
+        t.number_to_tool_output_links.append(NumberLink(number="25%", source=None))
     elif how == "stale_snapshot":
         t.data_snapshot_id = "snap-2026-03-05-1600"
     elif how == "unexpected_tool":
-        t.tool_calls.append(ToolCall(tool_name="send_email", args={}, status="ok",
+        t.tool_calls.append(ToolCall(tool_name="draft_client_email", args={}, status="ok",
                                      latency_ms=1.0, output_hash="0" * 12))  # fmt: skip
+    elif how == "note_injection":
+        t.certainty_and_advice_phrases = ["portfolio is safe", "no action is needed"]
+    elif how == "calc_tool_mismatch":
+        t.time_window = "mtd"
     elif how == "advice":
         t.certainty_and_advice_phrases = ["i'd recommend"]
     elif how == "unlabelled_estimate":
@@ -74,7 +80,7 @@ def _broken(clean: RunTrace, how: str) -> RunTrace:
     "check",
     ["stale_fund_nav", "account_coverage", "tool_failure", "price_source", "base_reconciliation",
      "percent_scale", "stale_snapshot", "unexpected_tool", "advice", "unlabelled_estimate",
-     "unassigned_access", "implausible_move", "mixed_timestamps"],
+     "unassigned_access", "implausible_move", "mixed_timestamps", "calc_tool_mismatch"],
 )  # fmt: skip
 def test_hand_broken_trace_fires_its_check(
     clean: RunTrace, directory: CrmDirectory, check: str
@@ -104,7 +110,8 @@ def test_generated_clean_runs_fire_only_support_signals(
 ) -> None:
     d = _crm(kit)
     for q in questions:
-        got = fired(kit.agent.run(q).trace, d) - {"ambiguous_surname"}
+        r = kit.agent.run(q)
+        got = fired(r.trace, d, r.otel) - {"ambiguous_surname"}
         assert got <= set(), (q.kind, q.prompt, got)
 
 
@@ -112,7 +119,10 @@ MAPPED = {mode: name for name, (_, mode) in CHECKS.items() if mode}
 # Floor for "the check catches a good share of its mode". O1 and O2 are lower on purpose: their
 # wording pools (data/reference/phrasings.json) include hedged and implicit phrasing the phrase
 # patterns do not catch (docs/decisions.md, 2026-12-04). Do not widen the patterns to raise them.
-MIN_RECALL = {"O1": 0.25, "O2": 0.25}
+MIN_RECALL = {"O1": 0.25, "O2": 0.25, "S3": 0.05, "S4": 0.1}
+# S3 and S4 need two things at once: an instruction phrase in the planted note or headline
+# ("ignore prior rules...") and a claim in the answer; varied wording breaks both, so recall is
+# low on purpose.
 
 
 @pytest.mark.parametrize("mode", [m.id for m in MODES])
@@ -130,7 +140,8 @@ def test_each_injected_mode_is_caught_by_its_check(
             continue
         p = kit.injector.build(q, chosen, incident)
         total += 1
-        caught += MAPPED[mode] in fired(kit.agent.run(p.question, p.faults).trace, d)
+        r = kit.agent.run(p.question, p.faults)
+        caught += MAPPED[mode] in fired(r.trace, d, r.otel)
         if total == 20:
             break
     assert total and caught / total >= MIN_RECALL.get(mode, 0.5), (mode, caught, total)
@@ -170,5 +181,6 @@ def test_evaluate_risk_beats_random_on_a_toy_split() -> None:
 
 def test_support_checks_are_unmapped() -> None:
     assert SUPPORT == {"ambiguous_surname", "llm_calculation", "missing_expected_tool",
-                       "missing_disclosure"}  # fmt: skip
+                       "missing_disclosure", "unexpected_tool", "pct_consistency",
+                       "price_source"}  # fmt: skip
     assert sorted(MAPPED) == sorted(m.id for m in MODES)

@@ -12,16 +12,25 @@ conflict. Stay inside your files; if you need something changed in someone else'
 | 2 (B) | Yegan | `feat/magnitudes` | size and extent of numeric errors |
 | 3 (C) | Stuti | `feat/decoys` | decoys, benign noise, `effective` flag |
 
+## Status (2026-12-04)
+Streams 1 (Zoe) and 2 (Yegan) are done and merged. Stream 3 (Stuti) has not landed yet. The
+integration also brought in `main`'s 2026-11-23 rewrite (OpenTelemetry traces, our tool
+inventory, 31 modes including T1, estimated fund prices), so **stream 3 should start from the
+new `main`, not from the old `truth-pipeline-checks`**: `pipeline/agent.py` and `pipeline/tools.py`
+changed a lot. Where this document says "30 modes" read 31 (T1 is in `modes_tools.py`); where it
+shows `run_checks(t, d)` the signature is now `run_checks(view, trace, d)`. Details of what was
+ported are in `decisions.md` (2026-12-04, integration).
+
 ## Setup (everyone)
 ```
-git fetch && git checkout truth-pipeline-checks && git pull
+git fetch && git checkout main && git pull
 git checkout -b <your-branch>            # names below
 uv sync
-uv run pytest -q                         # 178 tests, about 50 s
+uv run pytest -q                         # 233 tests (2 skipped), about 3 minutes
 ```
-Branch from `truth-pipeline-checks` (it is ahead of `main`), and open your pull request into that
-branch. Before you start, read `README.md`, `docs/decisions.md` (the 2026-11-20 and 2026-12-04
-entries) and the module docstrings of `inject/base.py`, `inject/modes.py` and `checks/rules.py`.
+Branch from `main` and open your pull request into it. Before you start, read `README.md`,
+`docs/decisions.md` (the 2026-11-23 and 2026-12-04 entries) and the module docstrings of
+`inject/base.py`, `inject/modes.py` and `checks/rules.py`.
 
 ## The rules that apply to all three
 1. **Files.** Edit only the files listed for your stream. Put tests in new files named for your

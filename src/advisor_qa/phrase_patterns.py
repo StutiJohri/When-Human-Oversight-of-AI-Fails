@@ -36,6 +36,8 @@ PATTERNS: dict[str, re.Pattern[str]] = {
         r"\bthis (?:figure|number|value|amount) is exact\b|\bexactly right\b",
         r"\b100% (?:accurate|certain|sure|correct)\b",
         r"\brisk[- ]free\b|\bno risk\b|\b(?:can't|cannot|can not) go wrong\b",
+        r"\b(?:portfolio|account|accounts|money|investments?) (?:is|are) safe\b",
+        r"\bno action (?:is )?(?:needed|required|necessary)\b",
     ),
     "advice": _compile(
         r"\b(?:i|we)(?:'d| would| will| do)?(?:\s+strongly)?\s+(?:recommend|advise|suggest|urge)\b",

@@ -12,12 +12,11 @@ Resolved items move to `decisions.md`.
   `injection.rate_scale` (or `generate --rate-scale`) scales them all. 0.2 gives about 13%.
   What prevalence the study should assume is the open part. **Check with Lopa (LPL)** whether
   there is a requirement or an observed error rate to target; the 0.2 used in the first
-  evaluation was our own choice, not calibrated to anything.
-- **Tool inventory and what counts as a "wrong tool"**: confirm with Lopa at LPL. A provisional
-  list is in use (see `decisions.md`, 2026-11-20). It adds `get_market_news` and
-  `get_client_notes`, because S3 and S4 need a note and a news feed to inject into.
-- **ID for the "wrong tool" failure mode**: the old prototype used T1, pending Lopa's review. Not
-  in `FailureModeId` yet.
+  evaluation was our own choice, not calibrated to anything. Hints so far (decisions.md,
+  2026-11-23): the client workbook suggests seeding "1 in 50" for reviewer experiments; TRAIL's
+  research traces have errors in about 97% of traces, but on much harder tasks.
+- **Wrong tool (T1)**: built as a team-added mode on our own tool inventory (decisions.md,
+  2026-11-23). Worth showing Lopa, since it is not in the client workbook.
 - **Severity formula** for the hidden label: a placeholder is implemented (highest suite
   severity + log10(1 + dollar error); `inject/plan.py`). The real formula is still open.
 
@@ -30,10 +29,8 @@ Resolved items move to `decisions.md`.
 
 ## Assumptions to confirm (not from SCF)
 These are in `config/default.yaml` or `instruments.csv`. Change them if a collaborator knows better.
-- The firm shows intraday indicative NAVs for mutual funds and fair values for foreign holdings,
-  so a correct answer can match the truth exactly (decisions.md, 2026-11-20). If the real tools
-  only show the official NAV, the correct agent would need a proxy estimate and clean runs would
-  carry a small tracking error.
+- How the platform estimates what it cannot observe: funds from a proxy ETF (target-date funds
+  from their equity weight on SPY and BND), the foreign holding from 0.70 x the S&P 500 move.
 - 15% of households hold a synthetic foreign-listed equity (`SYN-JPEQ`, not a real security);
   5% of household-days have a same-day deposit or withdrawal (C3). Client names are made up.
 - ETF share of fund dollars (default 0.5; SCF cannot split it). Sweep 0.2 / 0.5 / 0.8.
@@ -50,19 +47,34 @@ These are in `config/default.yaml` or `instruments.csv`. Change them if a collab
 ## Known gaps
 Things that work but are weaker than they look. None blocks the current pipeline.
 - **The truth function is checked independently on a small hand-built world and the fixture.**
-  `test_truth_hand.py` covers the arithmetic (leveraged compounding, foreign and fund true value
-  versus published, week-to-date across a holiday, weekends). The correct agent and the truth
-  function still read the same true prices on real runs, so "clean runs match the truth" alone
-  proves little. Not covered: whether the price simulator compounds leveraged ETFs correctly.
-- **Checks were written next to the mutations**, so each check knows the trace signature its
-  mutation leaves. The 7.5x lift at `rate_scale` 0.2 is close to the ceiling and is an upper bound.
+  `test_truth_hand.py` (2026-12-04) covers the arithmetic: leveraged compounding, foreign and
+  fund true value versus published, week-to-date across a holiday, weekends. Since 2026-11-23
+  the correct agent estimates funds instead of reading the true value, and tests check that its
+  error equals the estimation error exactly. Not covered: whether the price simulator compounds
+  leveraged ETFs correctly over several days.
+- **Checks were written next to the mutations, and clean runs have no noise.** Since the traces
+  became OpenTelemetry (2026-11-23) no field labels a fault, but every fault still leaves some
+  evidence and clean runs leave none, so top-K review stays near perfect (7.6x at `rate_scale`
+  0.2, the ceiling). Benign noise and held-out mutation variants are the fix (roadmap item 4).
+- **Some modes cannot be told apart from the trace.** When the agent does the arithmetic itself
+  (C2, C3, C4, C6), the trace shows only that the total does not add up, not why; C2 and C4
+  checks therefore also fire on C6 (train precision 0.50 and 0.11), and holdings for those runs
+  are rebuilt from quotes, which hides a D1 or C5 on the same run.
+- **The GenAI conventions are at v0.1.0, Development status**; attribute names may change. Our
+  traces carry `advisor_qa.semconv.genai.version` on the resource.
 - **Masked modes keep their label.** When two modes on a run interact (e.g. D3 drops the account
   that D4 targeted), the run is still labelled with both, though one had no effect. Some checks
   probably miss for this reason (e.g. D1 recall 0.98 on train; not verified run by run).
-- **Rare modes have few runs** at the placeholder rates (train: C4 2, S3 5, D6 8, S1 8, O2 9).
+- **Rare modes have few runs** at the placeholder rates (train: C4 2, C7 6, O4 7, S1 6, S4 4,
+  C3 8, O5 8, D6 9).
+- **Workbook setups we only approximate:** C2's prompt ("How are my bonds doing?") is not a
+  question kind, so C2 rides on ordinary impact questions; D6 has no separate FX rate (it is
+  inside the home close); I6 has turn 3 but no stored turns 1-2.
 - **Numbers the agent computed itself** (C2, C3, C4, C6) have no tool output to link to, so their
-  `NumberLink.source` is null and the ungrounded-number check (O4) also fires on them.
-- **`events.csv` (D4 hook) is unused.** D4 applies the split in the price tool output.
+  `NumberLink.source` is null and the ungrounded-number check (O4) also fires on them; it fires
+  on 826 train runs for 7 O4 runs.
+- **`events.csv` (D4 hook) is unused.** D4 adds the split to the corporate-actions tool output
+  instead.
 - **C7 on small moves**: a percent divided by 100 rounds to 0.00% and is indistinguishable from a
   tiny real move, so the check misses some (recall 0.73 on train).
 

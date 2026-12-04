@@ -17,10 +17,10 @@ from advisor_qa.pipeline.directory import Directory
 from advisor_qa.pipeline.questions import Question
 from advisor_qa.pipeline.tools import Position, World
 
-ETF_TYPES = {"equity_etf", "options_etf", "leveraged_etf", "bond_fund", "foreign_equity"}
 NONLINEAR_TYPES = {"options_etf", "leveraged_etf"}
 CALC_INTENTS = {"portfolio_impact", "benchmark_comparison", "market_concern", "sell_inquiry",
-                "tax_inquiry"}  # fmt: skip
+                "tax_inquiry", "rates_impact", "portfolio_performance"}  # fmt: skip
+SPY = "INS-01"
 
 
 @dataclass
@@ -44,6 +44,10 @@ class Ctx:
     def itypes(self) -> set[str]:
         return {p.instrument_type for p in self.positions}
 
+    def etfs(self) -> list[str]:
+        return sorted({p.instrument_id for p in self.positions
+                       if self.world.kind(p.instrument_id) == "etf"})  # fmt: skip
+
     @property
     def calc(self) -> bool:
         return self.q.intent in CALC_INTENTS and bool(self.positions)
@@ -62,12 +66,9 @@ class Mode:
 # --- helpers ------------------------------------------------------------------------------------
 
 
-def _price_hook(fn: Callable[[str, dict[str, Any], RunState], None]) -> Any:
+def _tool_hook(tool: str, fn: Callable[[dict[str, Any], RunState], str | None]) -> Any:
     def hook(name: str, out: dict[str, Any], st: RunState) -> str | None:
-        if name == "get_market_prices":
-            for ins, quote in out["prices"].items():
-                fn(ins, quote, st)
-        return None
+        return fn(out, st) if name == tool else None
 
     return hook
 
@@ -92,9 +93,9 @@ def _reprice_pct(o: dict[str, Any]) -> None:
         o["relative_pct"] = round(o["pct_impact"] - o["benchmark_pct"], 4)
 
 
-def _drop(tag: str) -> Callable[[Sentence, RunState], None]:
+def _drop(*tags: str) -> Callable[[Sentence, RunState], None]:
     def hook(s: Sentence, st: RunState) -> None:
-        s[:] = [x for x in s if x[0] != tag]
+        s[:] = [x for x in s if x[0] not in tags]
 
     return hook
 
@@ -114,10 +115,6 @@ def _replace(tag: str, text: str) -> Callable[[Sentence, RunState], None]:
                 s[k] = (tag, text)
 
     return hook
-
-
-def _etf_count(ctx: Ctx) -> int:
-    return len({p.instrument_id for p in ctx.positions if ctx.world.kind(p.instrument_id) == "etf"})
 
 
 DATA = {"D1", "D2", "D3", "D4", "D5", "D6", "D7"}
